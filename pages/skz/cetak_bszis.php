@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../../config/helpers.php';
 require_once __DIR__ . '/../../config/skz_helper.php';
-require_auth();
+ensure_session_started();
 
 $id = (int)($_GET['id'] ?? 0);
 if ($id <= 0) {
@@ -19,6 +19,32 @@ $stmt->close();
 
 if (!$skz) {
     die("Data Bukti Setoran ZIS tidak ditemukan.");
+}
+
+if (($skz['status'] ?? 'approved') !== 'approved') {
+    die("Dokumen BSZIS ini belum disetujui (status: " . clean($skz['status']) . ").");
+}
+
+if (!is_authenticated()) {
+    $regParam = strtoupper(trim($_GET['reg'] ?? ''));
+    $tokenParam = strtoupper(trim($_GET['token'] ?? ''));
+    $dbReg = strtoupper(trim((string)($skz['kode_registrasi'] ?? '')));
+    $dbToken = strtoupper(trim((string)($skz['token_cetak'] ?? '')));
+
+    if ($regParam === '' || $tokenParam === '' || $dbReg === '' || $dbToken === '' || !hash_equals($dbReg, $regParam) || !hash_equals($dbToken, $tokenParam)) {
+        http_response_code(403);
+        die("Akses ditolak. Token cetak tidak valid atau belum diaktifkan oleh staf BAZNAS.");
+    }
+    if ((int)($skz['token_bszis_used'] ?? 0) === 1) {
+        http_response_code(403);
+        die("Token cetak BSZIS sekali pakai sudah digunakan. Silakan hubungi staf BAZNAS Kabupaten Sumbawa jika membutuhkan cetak ulang.");
+    }
+
+    // Tandai token BSZIS sudah terpakai
+    $updTok = $conn->prepare("UPDATE surat_ketetapan_zakat SET token_bszis_used = 1 WHERE id = ?");
+    $updTok->bind_param('i', $id);
+    $updTok->execute();
+    $updTok->close();
 }
 
 // Format Tanggal Indonesia

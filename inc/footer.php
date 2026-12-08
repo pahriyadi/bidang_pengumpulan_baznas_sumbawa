@@ -297,6 +297,80 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 <?php include __DIR__ . '/widget_ai_copilot.php'; ?>
+<script src="<?= asset('js/skz_notif.js') ?>?v=<?= @filemtime(__DIR__ . '/../assets/js/skz_notif.js') ?: '1' ?>"></script>
+<?php if (function_exists('is_authenticated') && is_authenticated()):
+    $skzPollEnabled = get_setting('skz_notif_sound_enabled', '1') === '1';
+    $skzPollPreset = get_setting('skz_notif_sound_preset', 'boing_alarm');
+    $skzPollCustomPath = get_setting('skz_notif_sound_path', '');
+    $skzPollCustomUrl = !empty($skzPollCustomPath) ? base_url($skzPollCustomPath) : '';
+?>
+<script>
+(function() {
+    var checkUrl = <?= json_encode(url('pages/skz/check_pending.php')) ?>;
+    var skzPageUrl = <?= json_encode(url('pages/skz/index.php')) ?>;
+    var soundEnabled = <?= json_encode($skzPollEnabled) ?>;
+    var soundPreset = <?= json_encode($skzPollPreset) ?>;
+    var soundCustomUrl = <?= json_encode($skzPollCustomUrl) ?>;
+
+    function pollPendingSkz() {
+        fetch(checkUrl, { credentials: 'same-origin' })
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(res) {
+                if (!res || !res.success) return;
+                var maxId = parseInt(res.max_id || 0, 10);
+                var stored = localStorage.getItem('skz_last_max_id');
+
+                if (stored === null) {
+                    localStorage.setItem('skz_last_max_id', String(maxId));
+                    return;
+                }
+
+                var lastMaxId = parseInt(stored, 10) || 0;
+                if (maxId > lastMaxId) {
+                    localStorage.setItem('skz_last_max_id', String(maxId));
+
+                    var announce = 'Halo staf BAZNAS! Ada permohonan SKZ baru masuk!';
+                    var played = true;
+                    if (soundEnabled && window.SkzNotifPlayer) {
+                        played = window.SkzNotifPlayer.play(soundPreset, soundCustomUrl, announce);
+                    }
+
+                    // Reload tabel & badge jika sedang berada di halaman SKZ
+                    if (window.jQuery && jQuery('#skzTable').length && jQuery.fn.DataTable) {
+                        jQuery('#skzTable').DataTable().ajax.reload(null, false);
+                    }
+                    var badge = document.getElementById('badgePendingCount');
+                    if (badge) {
+                        badge.textContent = String(res.pending_count || 0);
+                    }
+
+                    var info = res.latest ? (res.latest.nama_badan_usaha + ' (' + (res.latest.kode_registrasi || '') + ')') : 'Permohonan SKZ Online baru masuk';
+                    if (typeof Swal !== 'undefined') {
+                        var extraBtn = (!played && soundEnabled)
+                            ? ' <button type="button" class="btn btn-warning btn-xs mt-1 ml-1" onclick="window.SkzNotifPlayer && window.SkzNotifPlayer.play(' + JSON.stringify(soundPreset) + ', ' + JSON.stringify(soundCustomUrl) + ', ' + JSON.stringify(announce) + ')"><i class="fas fa-volume-up mr-1"></i>Bunyikan</button>'
+                            : '';
+                        Swal.fire({
+                            toast: true,
+                            position: 'top-end',
+                            icon: 'info',
+                            title: 'Permohonan SKZ Baru Masuk!',
+                            html: '<small>' + info + '</small><br><a href="' + skzPageUrl + '" class="btn btn-success btn-xs mt-1">Buka Daftar SKZ</a>' + extraBtn,
+                            showConfirmButton: false,
+                            timer: 12000,
+                            timerProgressBar: true
+                        });
+                    }
+                }
+            })
+            .catch(function() {});
+    }
+
+    // Cek saat halaman selesai dimuat, lalu setiap 15 detik
+    setTimeout(pollPendingSkz, 2500);
+    setInterval(pollPendingSkz, 15000);
+})();
+</script>
+<?php endif; ?>
 </body>
 </html>
 <?php

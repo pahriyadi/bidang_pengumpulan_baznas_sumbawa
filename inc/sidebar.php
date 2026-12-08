@@ -78,9 +78,22 @@
                     </a>
                 </li>
                 <li class="nav-item">
+                    <?php
+                    if (!function_exists('get_skz_pending_count') && file_exists(__DIR__ . '/../config/skz_helper.php')) {
+                        require_once __DIR__ . '/../config/skz_helper.php';
+                    }
+                    $skzPendingBadge = function_exists('get_skz_pending_count') ? get_skz_pending_count() : 0;
+                    ?>
                     <a href="<?= url('pages/skz/index.php') ?>" class="nav-link<?= ($activeMenu ?? '') === 'skz' ? ' active' : '' ?>">
                         <i class="nav-icon fas fa-file-contract"></i>
-                        <p><span class="badge badge-success right">SKZ</span>SKZ & BSZIS Proyek</p>
+                        <p>
+                            <?php if ($skzPendingBadge > 0): ?>
+                                <span class="badge badge-warning right" title="<?= $skzPendingBadge ?> permohonan SKZ online menunggu verifikasi"><?= $skzPendingBadge ?> Baru</span>
+                            <?php else: ?>
+                                <span class="badge badge-success right">SKZ</span>
+                            <?php endif; ?>
+                            SKZ &amp; BSZIS Proyek
+                        </p>
                     </a>
                 </li>
                 <li class="nav-item">

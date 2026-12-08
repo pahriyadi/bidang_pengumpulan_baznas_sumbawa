@@ -33,7 +33,7 @@ $via_arr = get_filter_str_arr('via_pembayaran');
 $petugas_arr = get_filter_str_arr('petugas');
 $keyword = trim($_GET['keyword'] ?? '');
 
-$where = ["s.tanggal_surat >= ?", "s.tanggal_surat <= ?"];
+$where = ["s.status = 'approved'", "s.tanggal_surat >= ?", "s.tanggal_surat <= ?"];
 $types = "ss";
 $params = [$start_date, $end_date];
 

@@ -65,6 +65,7 @@ $where_on_titipan = $where_on . " AND " . get_titipan_penyaluran_sql_condition('
 if ($danaCond !== '1=1') {
     $where_on .= " AND " . $danaCond;
 }
+$where_skz .= " AND s.status = 'approved'";
 
 function fetch_analytics(mysqli $conn, string $sql, string $types = '', array $params = []): array
 {

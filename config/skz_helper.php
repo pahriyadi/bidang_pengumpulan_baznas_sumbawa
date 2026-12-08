@@ -11,8 +11,11 @@ function ensure_skz_table(?mysqli $conn = null): void
 
     $tableSql = "CREATE TABLE IF NOT EXISTS `surat_ketetapan_zakat` (
         `id` INT(11) NOT NULL AUTO_INCREMENT,
-        `nomor_urut` INT(11) NOT NULL,
-        `nomor_surat` VARCHAR(100) NOT NULL,
+        `nomor_urut` INT(11) NULL,
+        `nomor_surat` VARCHAR(100) NULL,
+        `kode_registrasi` VARCHAR(30) NULL,
+        `status` ENUM('pending','approved','rejected') NOT NULL DEFAULT 'approved',
+        `sumber_input` ENUM('admin','publik') NOT NULL DEFAULT 'admin',
         `tanggal_surat` DATE NOT NULL,
         `nama_pimpinan` VARCHAR(150) NOT NULL,
         `jabatan_pimpinan` VARCHAR(150) NOT NULL,
@@ -36,9 +39,20 @@ function ensure_skz_table(?mysqli $conn = null): void
         `nama_petugas` VARCHAR(150) NOT NULL,
         `user_id` INT(11) NULL,
         `keterangan` TEXT NULL,
+        `no_hp_pemohon` VARCHAR(30) NULL,
+        `lampiran_dokumen` VARCHAR(255) NULL,
+        `lampiran_arsip` VARCHAR(255) NULL,
+        `token_cetak` VARCHAR(32) NULL,
+        `token_skz_used` TINYINT(1) NOT NULL DEFAULT 0,
+        `token_bszis_used` TINYINT(1) NOT NULL DEFAULT 0,
+        `catatan_verifikasi` TEXT NULL,
+        `verified_by` INT(11) NULL,
+        `verified_at` DATETIME NULL,
         `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         PRIMARY KEY (`id`),
+        UNIQUE KEY `idx_kode_registrasi` (`kode_registrasi`),
+        KEY `idx_status` (`status`),
         KEY `idx_nomor_surat` (`nomor_surat`),
         KEY `idx_tanggal_surat` (`tanggal_surat`),
         KEY `idx_upz_badan_usaha` (`id_upz_badan_usaha`),
@@ -47,6 +61,48 @@ function ensure_skz_table(?mysqli $conn = null): void
 
     $conn->query($tableSql);
 
+    // Auto-migrasi kolom baru untuk tabel surat_ketetapan_zakat yang sudah ada
+    static $migrated = false;
+    if (!$migrated) {
+        $migrated = true;
+        $cols = [];
+        $resCols = $conn->query("SHOW COLUMNS FROM `surat_ketetapan_zakat`");
+        if ($resCols) {
+            while ($c = $resCols->fetch_assoc()) {
+                $cols[$c['Field']] = $c;
+            }
+        }
+
+        // Pastikan nomor_urut & nomor_surat boleh NULL untuk permohonan pending/rejected
+        if (isset($cols['nomor_urut']) && strtoupper($cols['nomor_urut']['Null'] ?? '') === 'NO') {
+            $conn->query("ALTER TABLE `surat_ketetapan_zakat` MODIFY COLUMN `nomor_urut` INT(11) NULL");
+        }
+        if (isset($cols['nomor_surat']) && strtoupper($cols['nomor_surat']['Null'] ?? '') === 'NO') {
+            $conn->query("ALTER TABLE `surat_ketetapan_zakat` MODIFY COLUMN `nomor_surat` VARCHAR(100) NULL");
+        }
+
+        $alterCols = [
+            'kode_registrasi' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `kode_registrasi` VARCHAR(30) NULL AFTER `nomor_surat`, ADD UNIQUE KEY `idx_kode_registrasi` (`kode_registrasi`)",
+            'status' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `status` ENUM('pending','approved','rejected') NOT NULL DEFAULT 'approved' AFTER `kode_registrasi`, ADD KEY `idx_status` (`status`)",
+            'sumber_input' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `sumber_input` ENUM('admin','publik') NOT NULL DEFAULT 'admin' AFTER `status`",
+            'no_hp_pemohon' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `no_hp_pemohon` VARCHAR(30) NULL AFTER `keterangan`",
+            'lampiran_dokumen' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `lampiran_dokumen` VARCHAR(255) NULL AFTER `no_hp_pemohon`",
+            'lampiran_arsip' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `lampiran_arsip` VARCHAR(255) NULL AFTER `lampiran_dokumen`",
+            'token_cetak' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `token_cetak` VARCHAR(32) NULL AFTER `lampiran_arsip`",
+            'token_skz_used' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `token_skz_used` TINYINT(1) NOT NULL DEFAULT 0 AFTER `token_cetak`",
+            'token_bszis_used' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `token_bszis_used` TINYINT(1) NOT NULL DEFAULT 0 AFTER `token_skz_used`",
+            'catatan_verifikasi' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `catatan_verifikasi` TEXT NULL AFTER `token_bszis_used`",
+            'verified_by' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `verified_by` INT(11) NULL AFTER `catatan_verifikasi`",
+            'verified_at' => "ALTER TABLE `surat_ketetapan_zakat` ADD COLUMN `verified_at` DATETIME NULL AFTER `verified_by`"
+        ];
+
+        foreach ($alterCols as $colName => $sqlAlter) {
+            if (!isset($cols[$colName])) {
+                $conn->query($sqlAlter);
+            }
+        }
+    }
+
     // Inisialisasi pengaturan default SKZ & BSZIS jika belum ada
     $defaultSettings = [
         'skz_nama_pimpinan' => 'Syukri Rahmat, S.Ag., M.M Inov',
@@ -54,7 +110,10 @@ function ensure_skz_table(?mysqli $conn = null): void
         'skz_kota' => 'Sumbawa Besar',
         'skz_default_profit_percent' => '6.00',
         'skz_alamat_kantor' => 'Jl. Hasanuddin No. 01 Kelurahan Bugis Kec. Sumbawa',
-        'skz_telepon_kantor' => '082 342 569 646'
+        'skz_telepon_kantor' => '082 342 569 646',
+        'skz_notif_sound_enabled' => '1',
+        'skz_notif_sound_preset' => 'boing_alarm',
+        'skz_notif_sound_path' => ''
     ];
 
     foreach ($defaultSettings as $k => $v) {
@@ -98,8 +157,8 @@ function get_next_skz_nomor(?mysqli $conn = null, ?string $tgl = null): array
     $tahun = date('Y', $time);
     $romawi = angka_ke_romawi($bulan);
 
-    // Ambil nomor urut tertinggi tahun ini
-    $stmt = $conn->prepare("SELECT MAX(nomor_urut) as max_urut FROM surat_ketetapan_zakat WHERE YEAR(tanggal_surat) = ?");
+    // Ambil nomor urut tertinggi tahun ini (hanya yang sudah approved)
+    $stmt = $conn->prepare("SELECT MAX(nomor_urut) as max_urut FROM surat_ketetapan_zakat WHERE YEAR(tanggal_surat) = ? AND nomor_urut IS NOT NULL AND status = 'approved'");
     $stmt->bind_param('s', $tahun);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
@@ -115,6 +174,63 @@ function get_next_skz_nomor(?mysqli $conn = null, ?string $tgl = null): array
         'romawi' => $romawi,
         'tahun' => $tahun
     ];
+}
+
+/**
+ * Generate Kode Registrasi Unik untuk permohonan SKZ Online (contoh: REG-2612-A7F9)
+ */
+function generate_skz_kode_registrasi(?mysqli $conn = null): string
+{
+    $conn = $conn ?: db();
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $ym = date('ym');
+    for ($attempt = 0; $attempt < 15; $attempt++) {
+        $rand = '';
+        for ($i = 0; $i < 4; $i++) {
+            $rand .= $chars[random_int(0, strlen($chars) - 1)];
+        }
+        $code = "REG-{$ym}-{$rand}";
+        $chk = $conn->prepare("SELECT id FROM surat_ketetapan_zakat WHERE kode_registrasi = ? LIMIT 1");
+        $chk->bind_param('s', $code);
+        $chk->execute();
+        $exists = $chk->get_result()->num_rows > 0;
+        $chk->close();
+        if (!$exists) {
+            return $code;
+        }
+    }
+    return "REG-{$ym}-" . strtoupper(substr(bin2hex(random_bytes(3)), 0, 5));
+}
+
+/**
+ * Generate Token Cetak Sekali Pakai (6 karakter) untuk cetak mandiri pemohon
+ */
+function generate_skz_print_token(): string
+{
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $token = '';
+    for ($i = 0; $i < 6; $i++) {
+        $token .= $chars[random_int(0, strlen($chars) - 1)];
+    }
+    return $token;
+}
+
+/**
+ * Hitung jumlah permohonan SKZ Online yang menunggu verifikasi (pending)
+ */
+function get_skz_pending_count(?mysqli $conn = null): int
+{
+    try {
+        $conn = $conn ?: db();
+        ensure_skz_table($conn);
+        $res = $conn->query("SELECT COUNT(*) AS cnt FROM surat_ketetapan_zakat WHERE status = 'pending'");
+        if ($res && $row = $res->fetch_assoc()) {
+            return (int)$row['cnt'];
+        }
+    } catch (Throwable $e) {
+        return 0;
+    }
+    return 0;
 }
 
 /**
