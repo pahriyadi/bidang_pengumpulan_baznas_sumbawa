@@ -103,6 +103,21 @@ function ensure_skz_table(?mysqli $conn = null): void
         }
     }
 
+    // Tabel rincian paket pekerjaan SKZ (mendukung 1 SKZ berisi banyak paket pekerjaan)
+    $itemsTableSql = "CREATE TABLE IF NOT EXISTS `surat_ketetapan_zakat_items` (
+        `id` INT(11) NOT NULL AUTO_INCREMENT,
+        `id_skz` INT(11) NOT NULL,
+        `urutan` INT(11) NOT NULL DEFAULT 1,
+        `uraian_pekerjaan` TEXT NOT NULL,
+        `nilai_kontrak` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+        `estimasi_keuntungan` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+        `nilai_zis` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (`id`),
+        KEY `idx_id_skz` (`id_skz`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+    $conn->query($itemsTableSql);
+
     // Inisialisasi pengaturan default SKZ & BSZIS jika belum ada
     $defaultSettings = [
         'skz_nama_pimpinan' => 'Syukri Rahmat, S.Ag., M.M Inov',
@@ -295,6 +310,66 @@ function get_skz_ttd_url(): ?string
         }
     }
     return null;
+}
+
+/**
+ * Ambil daftar rincian paket pekerjaan untuk 1 SKZ (fallback ke baris induk jika data lama)
+ */
+function get_skz_items(?mysqli $conn, array $skzRow): array
+{
+    $conn = $conn ?: db();
+    $idSkz = (int)($skzRow['id'] ?? 0);
+    if ($idSkz > 0) {
+        $stmt = $conn->prepare("SELECT id, urutan, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis FROM surat_ketetapan_zakat_items WHERE id_skz = ? ORDER BY urutan ASC, id ASC");
+        if ($stmt) {
+            $stmt->bind_param('i', $idSkz);
+            $stmt->execute();
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+            if (!empty($rows)) {
+                return $rows;
+            }
+        }
+    }
+
+    return [[
+        'id' => 0,
+        'urutan' => 1,
+        'uraian_pekerjaan' => $skzRow['paket_pekerjaan'] ?? '',
+        'nilai_kontrak' => (float)($skzRow['nilai_kontrak'] ?? 0),
+        'estimasi_keuntungan' => (float)($skzRow['estimasi_keuntungan'] ?? 0),
+        'nilai_zis' => (float)($skzRow['nilai_zis'] ?? 0)
+    ]];
+}
+
+/**
+ * Simpan / perbarui daftar rincian paket pekerjaan untuk 1 SKZ
+ */
+function save_skz_items(?mysqli $conn, int $idSkz, array $items): void
+{
+    $conn = $conn ?: db();
+    $del = $conn->prepare("DELETE FROM surat_ketetapan_zakat_items WHERE id_skz = ?");
+    if ($del) {
+        $del->bind_param('i', $idSkz);
+        $del->execute();
+        $del->close();
+    }
+
+    $ins = $conn->prepare("INSERT INTO surat_ketetapan_zakat_items (id_skz, urutan, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis) VALUES (?, ?, ?, ?, ?, ?)");
+    if (!$ins) return;
+
+    $urutan = 1;
+    foreach ($items as $item) {
+        $uraian = trim((string)($item['uraian_pekerjaan'] ?? ''));
+        if ($uraian === '') continue;
+        $kontrak = (float)($item['nilai_kontrak'] ?? 0);
+        $untung = (float)($item['estimasi_keuntungan'] ?? 0);
+        $zis = (float)($item['nilai_zis'] ?? 0);
+        $ins->bind_param('iisddd', $idSkz, $urutan, $uraian, $kontrak, $untung, $zis);
+        $ins->execute();
+        $urutan++;
+    }
+    $ins->close();
 }
 
 

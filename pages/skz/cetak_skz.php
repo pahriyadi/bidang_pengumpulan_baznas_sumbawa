@@ -62,6 +62,7 @@ $nilaiZis = 'Rp ' . number_format((float)$skz['nilai_zis'], 2, ',', '.');
 $kotaSurat = !empty($skz['kota_surat']) ? $skz['kota_surat'] : 'Sumbawa Besar';
 $logoUrl = get_skz_logo_url();
 $ttdUrl = get_skz_ttd_url();
+$skzItems = get_skz_items($conn, $skz);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -228,6 +229,64 @@ $ttdUrl = get_skz_ttd_url();
             display: table;
         }
 
+        /* Halaman 2: Lampiran Tabel */
+        .skz-lampiran-page {
+            max-width: 720px;
+            margin: 40px auto 0;
+            padding-top: 25px;
+            border-top: 2px dashed #ccc;
+            page-break-before: always;
+            break-before: page;
+        }
+        .lampiran-header {
+            text-align: center;
+            margin-bottom: 18px;
+        }
+        .lampiran-header h3 {
+            margin: 0;
+            font-size: 13pt;
+            font-weight: bold;
+            text-decoration: underline;
+            letter-spacing: 0.4px;
+        }
+        .lampiran-header p {
+            margin: 3px 0 0;
+            font-size: 11.5pt;
+        }
+        .table-lampiran-meta {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 14px;
+            font-size: 11pt;
+        }
+        .table-lampiran-meta td {
+            padding: 2px 0;
+            vertical-align: top;
+        }
+        .table-lampiran {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 18px;
+            font-size: 10.5pt;
+        }
+        .table-lampiran th,
+        .table-lampiran td {
+            border: 1px solid #000;
+            padding: 6px 8px;
+            vertical-align: top;
+        }
+        .table-lampiran th {
+            background-color: #f2f2f2;
+            text-align: center;
+            font-weight: bold;
+        }
+        .table-lampiran tfoot td {
+            font-weight: bold;
+            background-color: #fafafa;
+        }
+        .text-center { text-align: center; }
+        .text-right { text-align: right; white-space: nowrap; }
+
         @media print {
             .no-print-bar {
                 display: none !important;
@@ -236,8 +295,12 @@ $ttdUrl = get_skz_ttd_url();
                 padding: 0;
                 margin: 0;
             }
-            .skz-paper {
+            .skz-paper,
+            .skz-lampiran-page {
                 max-width: 100%;
+                margin-top: 0;
+                padding-top: 0;
+                border-top: none;
             }
         }
     </style>
@@ -299,26 +362,6 @@ $ttdUrl = get_skz_ttd_url();
                     <td class="td-val"><?= strtoupper(clean($skz['alamat_badan_usaha'])) ?></td>
                 </tr>
                 <tr>
-                    <td class="td-label-2">Nilai Kontrak</td>
-                    <td class="td-colon">:</td>
-                    <td class="td-val font-weight-bold"><strong><?= $nilaiKontrak ?></strong></td>
-                </tr>
-                <tr>
-                    <td class="td-label-2">Estimasi Keuntungan <?= $persenProfit ?>%</td>
-                    <td class="td-colon">:</td>
-                    <td class="td-val font-weight-bold"><strong><?= $estimasiProfit ?></strong></td>
-                </tr>
-                <tr>
-                    <td class="td-label-2">Nilai ZIS</td>
-                    <td class="td-colon">:</td>
-                    <td class="td-val font-weight-bold"><strong><?= $nilaiZis ?></strong></td>
-                </tr>
-                <tr>
-                    <td class="td-label-2">Paket Pekerjaan</td>
-                    <td class="td-colon">:</td>
-                    <td class="td-val"><strong><?= strtoupper(clean($skz['paket_pekerjaan'])) ?></strong></td>
-                </tr>
-                <tr>
                     <td class="td-label-2">Dinas/Instansi</td>
                     <td class="td-colon">:</td>
                     <td class="td-val"><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
@@ -326,14 +369,99 @@ $ttdUrl = get_skz_ttd_url();
             </table>
 
             <p style="margin-top: 18px;">
-                Sudah memenuhi kewajiban membayar Zakat, Infak, dan Sedekah Sesuai dengan peraturan yang berlaku.
+                Sudah memenuhi kewajiban membayar Zakat, Infak, dan Sedekah sesuai dengan peraturan yang berlaku sebagaimana rincian terlampir.
             </p>
             <p>
-                Demikian surat ini untuk dipergunakan sebagaiamana mestinya.
+                Demikian surat ini untuk dipergunakan sebagaimana mestinya.
             </p>
         </div>
 
         <!-- Bagian Tanda Tangan Kanan Bawah -->
+        <div class="skz-signature-wrap clearfix">
+            <div class="skz-signature-box">
+                <p><?= clean($kotaSurat) ?>, <?= $tglSuratFormat ?></p>
+                <p>Ketua,</p>
+                <div class="skz-space-ttd">
+                    <?php if (!empty($ttdUrl)): ?>
+                        <img src="<?= $ttdUrl ?>" alt="Tanda Tangan Ketua">
+                    <?php endif; ?>
+                </div>
+                <p class="skz-signer-name">(<?= clean($skz['nama_pimpinan']) ?>)</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- HALAMAN 2: LAMPIRAN TABEL RINCIAN PEKERJAAN & ZIS -->
+    <div class="skz-lampiran-page">
+        <div class="skz-header">
+            <img src="<?= $logoUrl ?>" alt="Logo BAZNAS Kabupaten Sumbawa">
+        </div>
+
+        <div class="lampiran-header">
+            <h3>LAMPIRAN SURAT KETETAPAN ZAKAT (SKZ)</h3>
+            <p>Nomor : <?= clean($skz['nomor_surat']) ?></p>
+        </div>
+
+        <table class="table-lampiran-meta">
+            <tr>
+                <td style="width: 155px;">Nama Badan Usaha</td>
+                <td style="width: 14px; text-align:center;">:</td>
+                <td><strong><?= strtoupper(clean($skz['nama_badan_usaha'])) ?></strong></td>
+            </tr>
+            <tr>
+                <td>Dinas/Instansi</td>
+                <td style="text-align:center;">:</td>
+                <td><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
+            </tr>
+            <tr>
+                <td>Tanggal</td>
+                <td style="text-align:center;">:</td>
+                <td><?= $tglSuratFormat ?></td>
+            </tr>
+        </table>
+
+        <table class="table-lampiran">
+            <thead>
+                <tr>
+                    <th style="width: 38px;">No</th>
+                    <th>Uraian Pekerjaan</th>
+                    <th style="width: 135px;">Nilai Kontrak</th>
+                    <th style="width: 135px;">Estimasi Keuntungan (<?= $persenProfit ?>%)</th>
+                    <th style="width: 120px;">Nilai ZIS</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php
+                $sumKontrak = 0;
+                $sumUntung = 0;
+                $sumZis = 0;
+                foreach ($skzItems as $idx => $item):
+                    $kVal = (float)$item['nilai_kontrak'];
+                    $uVal = (float)$item['estimasi_keuntungan'];
+                    $zVal = (float)$item['nilai_zis'];
+                    $sumKontrak += $kVal;
+                    $sumUntung += $uVal;
+                    $sumZis += $zVal;
+                ?>
+                    <tr>
+                        <td class="text-center"><?= $idx + 1 ?></td>
+                        <td><?= strtoupper(clean($item['uraian_pekerjaan'])) ?></td>
+                        <td class="text-right">Rp <?= number_format($kVal, 2, ',', '.') ?></td>
+                        <td class="text-right">Rp <?= number_format($uVal, 2, ',', '.') ?></td>
+                        <td class="text-right"><strong>Rp <?= number_format($zVal, 2, ',', '.') ?></strong></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="2" class="text-center">TOTAL</td>
+                    <td class="text-right">Rp <?= number_format((float)$skz['nilai_kontrak'], 2, ',', '.') ?></td>
+                    <td class="text-right">Rp <?= number_format((float)$skz['estimasi_keuntungan'], 2, ',', '.') ?></td>
+                    <td class="text-right">Rp <?= number_format((float)$skz['nilai_zis'], 2, ',', '.') ?></td>
+                </tr>
+            </tfoot>
+        </table>
+
         <div class="skz-signature-wrap clearfix">
             <div class="skz-signature-box">
                 <p><?= clean($kotaSurat) ?>, <?= $tglSuratFormat ?></p>

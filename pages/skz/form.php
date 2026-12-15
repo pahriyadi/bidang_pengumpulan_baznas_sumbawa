@@ -53,11 +53,20 @@ if ($isEdit) {
         redirect_with_flash('pages/skz/index.php', 'Data SKZ tidak ditemukan.', 'danger');
     }
     $data = array_merge($data, $existing);
+    $skzItems = get_skz_items($conn, $data);
 } else {
     // Generate nomor surat otomatis untuk form baru
     $autoNomor = get_next_skz_nomor($conn, $data['tanggal_surat']);
     $data['nomor_urut'] = $autoNomor['urut'];
     $data['nomor_surat'] = $autoNomor['nomor_surat'];
+    $skzItems = [[
+        'id' => 0,
+        'urutan' => 1,
+        'uraian_pekerjaan' => '',
+        'nilai_kontrak' => 0,
+        'estimasi_keuntungan' => 0,
+        'nilai_zis' => 0
+    ]];
 }
 
 // Ambil data referensi
@@ -145,14 +154,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
     
-    $paket_pekerjaan = trim($_POST['paket_pekerjaan'] ?? '');
-    
-    // Normalisasi input nominal
-    $nilai_kontrak = (float)str_replace(['.', ','], ['', '.'], $_POST['nilai_kontrak'] ?? '0');
     $persentase_keuntungan = (float)str_replace(',', '.', $_POST['persentase_keuntungan'] ?? '6.00');
-    $estimasi_keuntungan = (float)str_replace(['.', ','], ['', '.'], $_POST['estimasi_keuntungan'] ?? '0');
     $persentase_zis = (float)str_replace(',', '.', $_POST['persentase_zis'] ?? '2.50');
-    $nilai_zis = (float)str_replace(['.', ','], ['', '.'], $_POST['nilai_zis'] ?? '0');
+
+    // Baca multiple item paket pekerjaan & nilai kontrak
+    $paketArr = $_POST['paket_pekerjaan_items'] ?? null;
+    $kontrakArr = $_POST['nilai_kontrak_items'] ?? null;
+    $itemsToSave = [];
+    $totalKontrak = 0.0;
+    $totalUntung = 0.0;
+    $totalZisCalc = 0.0;
+
+    if (is_array($paketArr)) {
+        $count = count($paketArr);
+        for ($idx = 0; $idx < $count; $idx++) {
+            $uraian = trim((string)($paketArr[$idx] ?? ''));
+            if ($uraian === '') continue;
+            $rawK = (string)($kontrakArr[$idx] ?? '0');
+            $kVal = (float)str_replace(['.', ','], ['', '.'], $rawK);
+            $uVal = round($kVal * ($persentase_keuntungan / 100), 2);
+            $zVal = round($uVal * ($persentase_zis / 100), 2);
+            $itemsToSave[] = [
+                'uraian_pekerjaan' => $uraian,
+                'nilai_kontrak' => $kVal,
+                'estimasi_keuntungan' => $uVal,
+                'nilai_zis' => $zVal
+            ];
+            $totalKontrak += $kVal;
+            $totalUntung += $uVal;
+            $totalZisCalc += $zVal;
+        }
+    } else {
+        $uraianSingle = trim($_POST['paket_pekerjaan'] ?? '');
+        if ($uraianSingle !== '') {
+            $kVal = (float)str_replace(['.', ','], ['', '.'], $_POST['nilai_kontrak'] ?? '0');
+            $uVal = round($kVal * ($persentase_keuntungan / 100), 2);
+            $zVal = round($uVal * ($persentase_zis / 100), 2);
+            $itemsToSave[] = [
+                'uraian_pekerjaan' => $uraianSingle,
+                'nilai_kontrak' => $kVal,
+                'estimasi_keuntungan' => $uVal,
+                'nilai_zis' => $zVal
+            ];
+            $totalKontrak = $kVal;
+            $totalUntung = $uVal;
+            $totalZisCalc = $zVal;
+        }
+    }
+
+    if (count($itemsToSave) === 1) {
+        $paket_pekerjaan = $itemsToSave[0]['uraian_pekerjaan'];
+    } elseif (count($itemsToSave) > 1) {
+        $paket_pekerjaan = '(' . count($itemsToSave) . ' Paket) ' . implode('; ', array_column($itemsToSave, 'uraian_pekerjaan'));
+    } else {
+        $paket_pekerjaan = '';
+    }
+
+    $nilai_kontrak = $totalKontrak;
+    $estimasi_keuntungan = $totalUntung;
+    $postedNilaiZis = (float)str_replace(['.', ','], ['', '.'], $_POST['nilai_zis'] ?? '0');
+    $nilai_zis = ($postedNilaiZis > 0) ? $postedNilaiZis : $totalZisCalc;
+    if (count($itemsToSave) === 1 && $postedNilaiZis > 0) {
+        $itemsToSave[0]['nilai_zis'] = $postedNilaiZis;
+    }
     
     $id_objek_zis = (int)($_POST['id_objek_zis'] ?? 0) ?: null;
     $objek_zis = trim($_POST['objek_zis'] ?? 'ZAKAT');
@@ -193,6 +257,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->close();
 
             if ($success) {
+                save_skz_items($conn, $id, $itemsToSave);
                 log_audit('UPDATE_SKZ', 'surat_ketetapan_zakat', $id, "Update SKZ {$nomor_surat} - {$nama_badan_usaha}");
                 redirect_with_flash('pages/skz/index.php', "SKZ {$nomor_surat} berhasil diperbarui.", 'success');
             } else {
@@ -218,6 +283,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->close();
 
             if ($success) {
+                save_skz_items($conn, $newId, $itemsToSave);
                 log_audit('CREATE_SKZ', 'surat_ketetapan_zakat', $newId, "Penerbitan SKZ {$nomor_surat} - {$nama_badan_usaha}");
                 redirect_with_flash('pages/skz/index.php', "SKZ {$nomor_surat} berhasil diterbitkan.", 'success');
             } else {
@@ -335,9 +401,32 @@ $flash = get_flash('skz_form');
                     <div class="row">
                         <div class="col-md-6">
                             <div class="form-group">
-                                <label class="font-weight-bold">Paket Pekerjaan <span class="text-danger">*</span></label>
-                                <textarea class="form-control font-weight-bold" name="paket_pekerjaan" id="paket_pekerjaan" rows="2" required placeholder="Contoh: PEMBANGUNAN GUDANG TEMBAKAU"><?= clean($data['paket_pekerjaan']) ?></textarea>
-                                <small class="text-muted">Uraian pada lembar bukti setoran BSZIS akan otomatis menggunakan teks ini.</small>
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <label class="font-weight-bold mb-0">Paket Pekerjaan <span class="text-danger">*</span></label>
+                                    <button type="button" class="btn btn-outline-primary btn-xs" id="btnTambahPaket">
+                                        <i class="fas fa-plus-circle mr-1"></i>Tambah Paket Pekerjaan
+                                    </button>
+                                </div>
+                                <div id="paketItemsContainer">
+                                    <?php foreach ($skzItems as $idx => $item): $noItem = $idx + 1; ?>
+                                        <div class="paket-item-row mb-2" data-idx="<?= $idx ?>">
+                                            <div class="input-group input-group-sm">
+                                                <div class="input-group-prepend">
+                                                    <span class="input-group-text font-weight-bold paket-num-badge">#<?= $noItem ?></span>
+                                                </div>
+                                                <textarea class="form-control font-weight-bold paket-uraian-input" name="paket_pekerjaan_items[]" rows="2" required placeholder="Contoh: PEMBANGUNAN GUDANG TEMBAKAU"><?= clean($item['uraian_pekerjaan']) ?></textarea>
+                                                <?php if ($idx > 0): ?>
+                                                    <div class="input-group-append">
+                                                        <button type="button" class="btn btn-outline-danger btn-remove-paket" title="Hapus paket ini">
+                                                            <i class="fas fa-times"></i>
+                                                        </button>
+                                                    </div>
+                                                <?php endif; ?>
+                                            </div>
+                                        </div>
+                                    <?php endforeach; ?>
+                                </div>
+                                <small class="text-muted">Uraian pada lampiran SKZ &amp; BSZIS akan otomatis mengikuti daftar paket di atas.</small>
                             </div>
                         </div>
                         <div class="col-md-6">
@@ -379,13 +468,20 @@ $flash = get_flash('skz_form');
                         <div class="col-md-4">
                             <div class="form-group">
                                 <label class="font-weight-bold">Nilai Kontrak (Rp) <span class="text-danger">*</span></label>
-                                <div class="input-group">
-                                    <div class="input-group-prepend">
-                                        <span class="input-group-text font-weight-bold">Rp</span>
-                                    </div>
-                                    <input type="text" class="form-control font-weight-bold text-right" name="nilai_kontrak" id="nilai_kontrak" value="<?= number_format((float)$data['nilai_kontrak'], 0, ',', '.') ?>" required style="font-size: 1.15rem;">
+                                <div id="kontrakItemsContainer">
+                                    <?php foreach ($skzItems as $idx => $item): $noItem = $idx + 1; ?>
+                                        <div class="kontrak-item-row mb-2" data-idx="<?= $idx ?>">
+                                            <div class="input-group">
+                                                <div class="input-group-prepend">
+                                                    <span class="input-group-text font-weight-bold kontrak-num-badge" style="min-width: 44px;">#<?= $noItem ?></span>
+                                                </div>
+                                                <input type="text" class="form-control font-weight-bold text-right nilai-kontrak-input" name="nilai_kontrak_items[]" value="<?= number_format((float)$item['nilai_kontrak'], 0, ',', '.') ?>" required style="font-size: 1.05rem;">
+                                            </div>
+                                            <small class="text-muted d-block item-calc-preview" style="font-size: 0.76rem; display:none !important;"></small>
+                                        </div>
+                                    <?php endforeach; ?>
                                 </div>
-                                <small class="text-muted">Ketik angka nilai kontrak (misal: 90.300.000).</small>
+                                <small class="text-muted" id="totalKontrakHint">Ketik angka nilai kontrak (misal: 90.300.000).</small>
                             </div>
                         </div>
 
@@ -621,29 +717,127 @@ $(document).ready(function() {
         return parseFloat(cleanStr) || 0;
     }
 
-    // Kalkulasi Realtime Nilai Kontrak -> Estimasi Keuntungan -> Nilai ZIS
+    function reindexSkzItems() {
+        var totalRows = $('#paketItemsContainer .paket-item-row').length;
+        $('#paketItemsContainer .paket-item-row').each(function(i) {
+            $(this).attr('data-idx', i);
+            $(this).find('.paket-num-badge').text('#' + (i + 1));
+        });
+        $('#kontrakItemsContainer .kontrak-item-row').each(function(i) {
+            $(this).attr('data-idx', i);
+            $(this).find('.kontrak-num-badge').text('#' + (i + 1));
+            if (totalRows > 1) {
+                $(this).find('.item-calc-preview').attr('style', 'font-size: 0.76rem; display: block !important;');
+            } else {
+                $(this).find('.item-calc-preview').attr('style', 'font-size: 0.76rem; display: none !important;');
+            }
+        });
+    }
+
+    // Kalkulasi Realtime Nilai Kontrak (Multi-Item) -> Estimasi Keuntungan -> Nilai ZIS
     function hitungZis(bulatkan = false) {
-        var kontrak = parseNominal($('#nilai_kontrak').val());
         var profitPercent = parseFloat($('#persentase_keuntungan').val()) || 0;
         var zisPercent = parseFloat($('#persentase_zis').val()) || 0;
 
-        var estProfit = kontrak * (profitPercent / 100);
-        var nilaiZis = estProfit * (zisPercent / 100);
+        var totalKontrak = 0;
+        var totalProfit = 0;
+        var totalZis = 0;
+        var rowCount = $('#kontrakItemsContainer .kontrak-item-row').length;
 
-        if (bulatkan) {
-            // Pembulatan ke atas / ribuan terdekat
-            nilaiZis = Math.round(nilaiZis / 1000) * 1000;
+        $('#kontrakItemsContainer .kontrak-item-row').each(function() {
+            var kontrak = parseNominal($(this).find('.nilai-kontrak-input').val());
+            var estProfit = kontrak * (profitPercent / 100);
+            var nilaiZis = estProfit * (zisPercent / 100);
+
+            totalKontrak += kontrak;
+            totalProfit += estProfit;
+            totalZis += nilaiZis;
+
+            if (rowCount > 1) {
+                $(this).find('.item-calc-preview').text('Laba: Rp ' + formatRibuan(Math.round(estProfit)) + ' | ZIS: Rp ' + formatRibuan(Math.round(nilaiZis)));
+            }
+        });
+
+        if (rowCount > 1) {
+            $('#totalKontrakHint').html('Total <strong>' + rowCount + ' Paket</strong>: <strong>Rp ' + formatRibuan(Math.round(totalKontrak)) + '</strong>');
+        } else {
+            $('#totalKontrakHint').text('Ketik angka nilai kontrak (misal: 90.300.000).');
         }
 
-        $('#estimasi_keuntungan').val(formatRibuan(Math.round(estProfit)));
-        $('#nilai_zis').val(formatRibuan(Math.round(nilaiZis)));
+        if (bulatkan) {
+            totalZis = Math.round(totalZis / 1000) * 1000;
+        }
+
+        $('#estimasi_keuntungan').val(formatRibuan(Math.round(totalProfit)));
+        $('#nilai_zis').val(formatRibuan(Math.round(totalZis)));
     }
 
-    $('#nilai_kontrak').on('input', function() {
+    $('#btnTambahPaket').on('click', function() {
+        var idx = $('#paketItemsContainer .paket-item-row').length;
+        var no = idx + 1;
+
+        var paketHtml = '<div class="paket-item-row mb-2" data-idx="' + idx + '">'
+            + '<div class="input-group input-group-sm">'
+            + '<div class="input-group-prepend"><span class="input-group-text font-weight-bold paket-num-badge">#' + no + '</span></div>'
+            + '<textarea class="form-control font-weight-bold paket-uraian-input" name="paket_pekerjaan_items[]" rows="2" required placeholder="Paket pekerjaan ke-' + no + '"></textarea>'
+            + '<div class="input-group-append"><button type="button" class="btn btn-outline-danger btn-remove-paket" title="Hapus paket ini"><i class="fas fa-times"></i></button></div>'
+            + '</div></div>';
+
+        var kontrakHtml = '<div class="kontrak-item-row mb-2" data-idx="' + idx + '">'
+            + '<div class="input-group">'
+            + '<div class="input-group-prepend"><span class="input-group-text font-weight-bold kontrak-num-badge" style="min-width: 44px;">#' + no + '</span></div>'
+            + '<input type="text" class="form-control font-weight-bold text-right nilai-kontrak-input" name="nilai_kontrak_items[]" value="0" required style="font-size: 1.05rem;">'
+            + '</div>'
+            + '<small class="text-muted d-block item-calc-preview" style="font-size: 0.76rem;"></small>'
+            + '</div>';
+
+        $('#paketItemsContainer').append(paketHtml);
+        $('#kontrakItemsContainer').append(kontrakHtml);
+        reindexSkzItems();
+        hitungZis(false);
+        $('#paketItemsContainer .paket-item-row:last textarea').focus();
+    });
+
+    $(document).on('click', '.btn-remove-paket', function() {
+        var $row = $(this).closest('.paket-item-row');
+        var idx = $row.index();
+        if ($('#paketItemsContainer .paket-item-row').length <= 1) return;
+        $row.remove();
+        $('#kontrakItemsContainer .kontrak-item-row').eq(idx).remove();
+        reindexSkzItems();
+        hitungZis(false);
+    });
+
+    $(document).on('input', '.nilai-kontrak-input', function() {
         var val = $(this).val();
         $(this).val(formatRibuan(val));
         hitungZis(false);
     });
+
+    reindexSkzItems();
+    <?php if (!$isEdit): ?>
+    hitungZis(false);
+    <?php else: ?>
+    // Tampilkan preview per item pada mode edit tanpa menimpa total nilai_zis yang mungkin sudah dibulatkan
+    (function() {
+        var profitPercent = parseFloat($('#persentase_keuntungan').val()) || 0;
+        var zisPercent = parseFloat($('#persentase_zis').val()) || 0;
+        var rowCount = $('#kontrakItemsContainer .kontrak-item-row').length;
+        var totalKontrak = 0;
+        $('#kontrakItemsContainer .kontrak-item-row').each(function() {
+            var k = parseNominal($(this).find('.nilai-kontrak-input').val());
+            totalKontrak += k;
+            if (rowCount > 1) {
+                var p = k * (profitPercent / 100);
+                var z = p * (zisPercent / 100);
+                $(this).find('.item-calc-preview').text('Laba: Rp ' + formatRibuan(Math.round(p)) + ' | ZIS: Rp ' + formatRibuan(Math.round(z)));
+            }
+        });
+        if (rowCount > 1) {
+            $('#totalKontrakHint').html('Total <strong>' + rowCount + ' Paket</strong>: <strong>Rp ' + formatRibuan(Math.round(totalKontrak)) + '</strong>');
+        }
+    })();
+    <?php endif; ?>
 
     $('#persentase_keuntungan, #persentase_zis').on('input change', function() {
         hitungZis(false);

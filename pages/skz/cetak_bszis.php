@@ -59,6 +59,30 @@ $nilaiZisFormatted = number_format((float)$skz['nilai_zis'], 0, ',', '.');
 $logoUrl = get_skz_logo_url();
 $alamatKantor = get_setting('skz_alamat_kantor', 'Jl. Hasanuddin No. 01 Kelurahan Bugis Kec. Sumbawa');
 $telpKantor = get_setting('skz_telepon_kantor', '082 342 569 646');
+$skzItems = get_skz_items($conn, $skz);
+
+function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZisFormatted): void
+{
+    $count = count($skzItems);
+    foreach ($skzItems as $idx => $item) {
+        $itemZis = number_format((float)$item['nilai_zis'], 0, ',', '.');
+        $uraianText = ($count > 1 ? (($idx + 1) . '. ') : '') . strtoupper(clean($item['uraian_pekerjaan']));
+        echo '<tr>';
+        if ($idx === 0) {
+            echo '<td class="col-objek"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['objek_zis'])) . '</td>';
+        }
+        echo '<td class="col-uraian"><strong>' . $uraianText . '</strong></td>';
+        if ($idx === 0) {
+            echo '<td class="col-via"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['via_pembayaran'])) . '</td>';
+        }
+        echo '<td class="col-jumlah">Rp &nbsp; ' . ($count > 1 ? $itemZis : $nilaiZisFormatted) . '</td>';
+        echo '</tr>';
+    }
+    echo '<tr class="tr-total">';
+    echo '<td colspan="3" style="text-align: left; font-weight: bold; padding-left: 12px;">Total</td>';
+    echo '<td class="col-jumlah">Rp &nbsp; ' . $nilaiZisFormatted . '</td>';
+    echo '</tr>';
+}
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -442,16 +466,7 @@ $telpKantor = get_setting('skz_telepon_kantor', '082 342 569 646');
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td class="col-objek"><?= strtoupper(clean($skz['objek_zis'])) ?></td>
-                        <td class="col-uraian"><strong><?= strtoupper(clean($skz['paket_pekerjaan'])) ?></strong></td>
-                        <td class="col-via"><?= strtoupper(clean($skz['via_pembayaran'])) ?></td>
-                        <td class="col-jumlah">Rp &nbsp; <?= $nilaiZisFormatted ?></td>
-                    </tr>
-                    <tr class="tr-total">
-                        <td colspan="3" style="text-align: left; font-weight: bold; padding-left: 12px;">Total</td>
-                        <td class="col-jumlah">Rp &nbsp; <?= $nilaiZisFormatted ?></td>
-                    </tr>
+                    <?php render_bszis_rincian_tbody($skz, $skzItems, $nilaiZisFormatted); ?>
                 </tbody>
             </table>
 
@@ -529,16 +544,7 @@ $telpKantor = get_setting('skz_telepon_kantor', '082 342 569 646');
                     </tr>
                 </thead>
                 <tbody>
-                    <tr>
-                        <td class="col-objek"><?= strtoupper(clean($skz['objek_zis'])) ?></td>
-                        <td class="col-uraian"><strong><?= strtoupper(clean($skz['paket_pekerjaan'])) ?></strong></td>
-                        <td class="col-via"><?= strtoupper(clean($skz['via_pembayaran'])) ?></td>
-                        <td class="col-jumlah">Rp &nbsp; <?= $nilaiZisFormatted ?></td>
-                    </tr>
-                    <tr class="tr-total">
-                        <td colspan="3" style="text-align: left; font-weight: bold; padding-left: 12px;">Total</td>
-                        <td class="col-jumlah">Rp &nbsp; <?= $nilaiZisFormatted ?></td>
-                    </tr>
+                    <?php render_bszis_rincian_tbody($skz, $skzItems, $nilaiZisFormatted); ?>
                 </tbody>
             </table>
 
