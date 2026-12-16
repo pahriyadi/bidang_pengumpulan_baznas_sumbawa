@@ -103,11 +103,13 @@ function ensure_skz_table(?mysqli $conn = null): void
         }
     }
 
-    // Tabel rincian paket pekerjaan SKZ (mendukung 1 SKZ berisi banyak paket pekerjaan)
+    // Tabel rincian paket pekerjaan SKZ (mendukung 1 SKZ berisi banyak rekanan & paket pekerjaan)
     $itemsTableSql = "CREATE TABLE IF NOT EXISTS `surat_ketetapan_zakat_items` (
         `id` INT(11) NOT NULL AUTO_INCREMENT,
         `id_skz` INT(11) NOT NULL,
         `urutan` INT(11) NOT NULL DEFAULT 1,
+        `id_upz_badan_usaha` INT(11) NULL,
+        `nama_badan_usaha` VARCHAR(200) NULL,
         `uraian_pekerjaan` TEXT NOT NULL,
         `nilai_kontrak` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
         `estimasi_keuntungan` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
@@ -117,6 +119,25 @@ function ensure_skz_table(?mysqli $conn = null): void
         KEY `idx_id_skz` (`id_skz`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
     $conn->query($itemsTableSql);
+
+    // Auto-migrasi kolom badan usaha pada tabel items jika belum ada
+    static $itemsMigrated = false;
+    if (!$itemsMigrated) {
+        $itemsMigrated = true;
+        $itemCols = [];
+        $resItemCols = $conn->query("SHOW COLUMNS FROM `surat_ketetapan_zakat_items`");
+        if ($resItemCols) {
+            while ($c = $resItemCols->fetch_assoc()) {
+                $itemCols[$c['Field']] = true;
+            }
+        }
+        if (!isset($itemCols['id_upz_badan_usaha'])) {
+            $conn->query("ALTER TABLE `surat_ketetapan_zakat_items` ADD COLUMN `id_upz_badan_usaha` INT(11) NULL AFTER `urutan`");
+        }
+        if (!isset($itemCols['nama_badan_usaha'])) {
+            $conn->query("ALTER TABLE `surat_ketetapan_zakat_items` ADD COLUMN `nama_badan_usaha` VARCHAR(200) NULL AFTER `id_upz_badan_usaha`");
+        }
+    }
 
     // Inisialisasi pengaturan default SKZ & BSZIS jika belum ada
     $defaultSettings = [
@@ -319,14 +340,26 @@ function get_skz_items(?mysqli $conn, array $skzRow): array
 {
     $conn = $conn ?: db();
     $idSkz = (int)($skzRow['id'] ?? 0);
+    $parentBuId = $skzRow['id_upz_badan_usaha'] ?? null;
+    $parentBuNama = $skzRow['nama_badan_usaha'] ?? '';
+
     if ($idSkz > 0) {
-        $stmt = $conn->prepare("SELECT id, urutan, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis FROM surat_ketetapan_zakat_items WHERE id_skz = ? ORDER BY urutan ASC, id ASC");
+        $stmt = $conn->prepare("SELECT id, urutan, id_upz_badan_usaha, nama_badan_usaha, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis FROM surat_ketetapan_zakat_items WHERE id_skz = ? ORDER BY urutan ASC, id ASC");
         if ($stmt) {
             $stmt->bind_param('i', $idSkz);
             $stmt->execute();
             $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
             $stmt->close();
             if (!empty($rows)) {
+                foreach ($rows as &$r) {
+                    if (empty($r['nama_badan_usaha'])) {
+                        $r['nama_badan_usaha'] = $parentBuNama;
+                    }
+                    if (empty($r['id_upz_badan_usaha']) && !empty($parentBuId)) {
+                        $r['id_upz_badan_usaha'] = $parentBuId;
+                    }
+                }
+                unset($r);
                 return $rows;
             }
         }
@@ -335,6 +368,8 @@ function get_skz_items(?mysqli $conn, array $skzRow): array
     return [[
         'id' => 0,
         'urutan' => 1,
+        'id_upz_badan_usaha' => $parentBuId,
+        'nama_badan_usaha' => $parentBuNama,
         'uraian_pekerjaan' => $skzRow['paket_pekerjaan'] ?? '',
         'nilai_kontrak' => (float)($skzRow['nilai_kontrak'] ?? 0),
         'estimasi_keuntungan' => (float)($skzRow['estimasi_keuntungan'] ?? 0),
@@ -343,7 +378,7 @@ function get_skz_items(?mysqli $conn, array $skzRow): array
 }
 
 /**
- * Simpan / perbarui daftar rincian paket pekerjaan untuk 1 SKZ
+ * Simpan / perbarui daftar rincian rekanan & paket pekerjaan untuk 1 SKZ
  */
 function save_skz_items(?mysqli $conn, int $idSkz, array $items): void
 {
@@ -355,17 +390,19 @@ function save_skz_items(?mysqli $conn, int $idSkz, array $items): void
         $del->close();
     }
 
-    $ins = $conn->prepare("INSERT INTO surat_ketetapan_zakat_items (id_skz, urutan, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis) VALUES (?, ?, ?, ?, ?, ?)");
+    $ins = $conn->prepare("INSERT INTO surat_ketetapan_zakat_items (id_skz, urutan, id_upz_badan_usaha, nama_badan_usaha, uraian_pekerjaan, nilai_kontrak, estimasi_keuntungan, nilai_zis) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     if (!$ins) return;
 
     $urutan = 1;
     foreach ($items as $item) {
         $uraian = trim((string)($item['uraian_pekerjaan'] ?? ''));
         if ($uraian === '') continue;
+        $buId = !empty($item['id_upz_badan_usaha']) ? (int)$item['id_upz_badan_usaha'] : null;
+        $buNama = trim((string)($item['nama_badan_usaha'] ?? ''));
         $kontrak = (float)($item['nilai_kontrak'] ?? 0);
         $untung = (float)($item['estimasi_keuntungan'] ?? 0);
         $zis = (float)($item['nilai_zis'] ?? 0);
-        $ins->bind_param('iisddd', $idSkz, $urutan, $uraian, $kontrak, $untung, $zis);
+        $ins->bind_param('iiissddd', $idSkz, $urutan, $buId, $buNama, $uraian, $kontrak, $untung, $zis);
         $ins->execute();
         $urutan++;
     }

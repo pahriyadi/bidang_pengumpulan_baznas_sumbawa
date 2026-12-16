@@ -352,19 +352,14 @@ $skzItems = get_skz_items($conn, $skz);
             <p>Menyatakan bahwa</p>
             <table class="table-identitas">
                 <tr>
-                    <td class="td-label-2">Nama Badan Usaha</td>
+                    <td class="td-label-2">Dinas/Instansi</td>
                     <td class="td-colon">:</td>
-                    <td class="td-val"><strong><?= strtoupper(clean($skz['nama_badan_usaha'])) ?></strong></td>
+                    <td class="td-val"><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
                 </tr>
                 <tr>
                     <td class="td-label-2">Alamat</td>
                     <td class="td-colon">:</td>
                     <td class="td-val"><?= strtoupper(clean($skz['alamat_badan_usaha'])) ?></td>
-                </tr>
-                <tr>
-                    <td class="td-label-2">Dinas/Instansi</td>
-                    <td class="td-colon">:</td>
-                    <td class="td-val"><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
                 </tr>
             </table>
 
@@ -404,14 +399,14 @@ $skzItems = get_skz_items($conn, $skz);
 
         <table class="table-lampiran-meta">
             <tr>
-                <td style="width: 155px;">Nama Badan Usaha</td>
+                <td style="width: 140px;">Dinas/Instansi</td>
                 <td style="width: 14px; text-align:center;">:</td>
-                <td><strong><?= strtoupper(clean($skz['nama_badan_usaha'])) ?></strong></td>
+                <td><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
             </tr>
             <tr>
-                <td>Dinas/Instansi</td>
+                <td>Alamat</td>
                 <td style="text-align:center;">:</td>
-                <td><strong><?= strtoupper(clean($skz['dinas_instansi'])) ?></strong></td>
+                <td><?= strtoupper(clean($skz['alamat_badan_usaha'])) ?></td>
             </tr>
             <tr>
                 <td>Tanggal</td>
@@ -420,47 +415,84 @@ $skzItems = get_skz_items($conn, $skz);
             </tr>
         </table>
 
-        <table class="table-lampiran">
-            <thead>
-                <tr>
-                    <th style="width: 38px;">No</th>
-                    <th>Uraian Pekerjaan</th>
-                    <th style="width: 135px;">Nilai Kontrak</th>
-                    <th style="width: 135px;">Estimasi Keuntungan (<?= $persenProfit ?>%)</th>
-                    <th style="width: 120px;">Nilai ZIS</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php
-                $sumKontrak = 0;
-                $sumUntung = 0;
-                $sumZis = 0;
-                foreach ($skzItems as $idx => $item):
-                    $kVal = (float)$item['nilai_kontrak'];
-                    $uVal = (float)$item['estimasi_keuntungan'];
-                    $zVal = (float)$item['nilai_zis'];
-                    $sumKontrak += $kVal;
-                    $sumUntung += $uVal;
-                    $sumZis += $zVal;
-                ?>
+        <?php
+        $groupedRekanan = [];
+        foreach ($skzItems as $item) {
+            $buNama = trim((string)($item['nama_badan_usaha'] ?? '')) ?: trim((string)($skz['nama_badan_usaha'] ?? 'REKANAN'));
+            $key = strtoupper($buNama);
+            if (!isset($groupedRekanan[$key])) {
+                $groupedRekanan[$key] = [
+                    'nama' => $buNama,
+                    'items' => []
+                ];
+            }
+            $groupedRekanan[$key]['items'][] = $item;
+        }
+        $groupNo = 1;
+        $totalGroupCount = count($groupedRekanan);
+        ?>
+
+        <?php foreach ($groupedRekanan as $grp): ?>
+            <div style="margin-bottom: 16px; page-break-inside: avoid;">
+                <div style="font-weight: bold; font-size: 11pt; margin-bottom: 5px;">
+                    <?= $groupNo++ ?>. <?= strtoupper(clean($grp['nama'])) ?>
+                </div>
+                <table class="table-lampiran" style="margin-bottom: 6px;">
+                    <thead>
+                        <tr>
+                            <th style="width: 36px;">No</th>
+                            <th>Uraian Pekerjaan</th>
+                            <th style="width: 125px;">Nilai Kontrak</th>
+                            <th style="width: 125px;">Estimasi Keuntungan (<?= $persenProfit ?>%)</th>
+                            <th style="width: 115px;">Nilai ZIS</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php
+                        $subKontrak = 0;
+                        $subUntung = 0;
+                        $subZis = 0;
+                        foreach ($grp['items'] as $idx => $item):
+                            $kVal = (float)$item['nilai_kontrak'];
+                            $uVal = (float)$item['estimasi_keuntungan'];
+                            $zVal = (float)$item['nilai_zis'];
+                            $subKontrak += $kVal;
+                            $subUntung += $uVal;
+                            $subZis += $zVal;
+                        ?>
+                            <tr>
+                                <td class="text-center"><?= $idx + 1 ?></td>
+                                <td><?= strtoupper(clean($item['uraian_pekerjaan'])) ?></td>
+                                <td class="text-right">Rp <?= number_format($kVal, 2, ',', '.') ?></td>
+                                <td class="text-right">Rp <?= number_format($uVal, 2, ',', '.') ?></td>
+                                <td class="text-right"><strong>Rp <?= number_format($zVal, 2, ',', '.') ?></strong></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="2" class="text-center"><?= $totalGroupCount > 1 ? 'SUBTOTAL' : 'TOTAL' ?></td>
+                            <td class="text-right">Rp <?= number_format($subKontrak, 2, ',', '.') ?></td>
+                            <td class="text-right">Rp <?= number_format($subUntung, 2, ',', '.') ?></td>
+                            <td class="text-right">Rp <?= number_format($subZis, 2, ',', '.') ?></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        <?php endforeach; ?>
+
+        <?php if ($totalGroupCount > 1): ?>
+            <table class="table-lampiran" style="margin-top: 8px;">
+                <tfoot>
                     <tr>
-                        <td class="text-center"><?= $idx + 1 ?></td>
-                        <td><?= strtoupper(clean($item['uraian_pekerjaan'])) ?></td>
-                        <td class="text-right">Rp <?= number_format($kVal, 2, ',', '.') ?></td>
-                        <td class="text-right">Rp <?= number_format($uVal, 2, ',', '.') ?></td>
-                        <td class="text-right"><strong>Rp <?= number_format($zVal, 2, ',', '.') ?></strong></td>
+                        <td style="text-align: center; font-weight: bold;">TOTAL KESELURUHAN (<?= $totalGroupCount ?> PENGADA)</td>
+                        <td class="text-right" style="width: 125px;">Rp <?= number_format((float)$skz['nilai_kontrak'], 2, ',', '.') ?></td>
+                        <td class="text-right" style="width: 125px;">Rp <?= number_format((float)$skz['estimasi_keuntungan'], 2, ',', '.') ?></td>
+                        <td class="text-right" style="width: 115px;">Rp <?= number_format((float)$skz['nilai_zis'], 2, ',', '.') ?></td>
                     </tr>
-                <?php endforeach; ?>
-            </tbody>
-            <tfoot>
-                <tr>
-                    <td colspan="2" class="text-center">TOTAL</td>
-                    <td class="text-right">Rp <?= number_format((float)$skz['nilai_kontrak'], 2, ',', '.') ?></td>
-                    <td class="text-right">Rp <?= number_format((float)$skz['estimasi_keuntungan'], 2, ',', '.') ?></td>
-                    <td class="text-right">Rp <?= number_format((float)$skz['nilai_zis'], 2, ',', '.') ?></td>
-                </tr>
-            </tfoot>
-        </table>
+                </tfoot>
+            </table>
+        <?php endif; ?>
 
         <div class="skz-signature-wrap clearfix">
             <div class="skz-signature-box">

@@ -61,27 +61,71 @@ $alamatKantor = get_setting('skz_alamat_kantor', 'Jl. Hasanuddin No. 01 Keluraha
 $telpKantor = get_setting('skz_telepon_kantor', '082 342 569 646');
 $skzItems = get_skz_items($conn, $skz);
 
-function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZisFormatted): void
-{
-    $count = count($skzItems);
-    foreach ($skzItems as $idx => $item) {
-        $itemZis = number_format((float)$item['nilai_zis'], 0, ',', '.');
-        $uraianText = ($count > 1 ? (($idx + 1) . '. ') : '') . strtoupper(clean($item['uraian_pekerjaan']));
-        echo '<tr>';
-        if ($idx === 0) {
-            echo '<td class="col-objek"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['objek_zis'])) . '</td>';
-        }
-        echo '<td class="col-uraian"><strong>' . $uraianText . '</strong></td>';
-        if ($idx === 0) {
-            echo '<td class="col-via"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['via_pembayaran'])) . '</td>';
-        }
-        echo '<td class="col-jumlah">Rp &nbsp; ' . ($count > 1 ? $itemZis : $nilaiZisFormatted) . '</td>';
-        echo '</tr>';
+$groupedBszis = [];
+foreach ($skzItems as $item) {
+    $buNama = trim((string)($item['nama_badan_usaha'] ?? '')) ?: trim((string)($skz['nama_badan_usaha'] ?? 'REKANAN'));
+    $key = strtoupper($buNama);
+    if (!isset($groupedBszis[$key])) {
+        $groupedBszis[$key] = ['nama' => $buNama, 'items' => []];
     }
-    echo '<tr class="tr-total">';
-    echo '<td colspan="3" style="text-align: left; font-weight: bold; padding-left: 12px;">Total</td>';
-    echo '<td class="col-jumlah">Rp &nbsp; ' . $nilaiZisFormatted . '</td>';
-    echo '</tr>';
+    $groupedBszis[$key]['items'][] = $item;
+}
+$bszisGroupCount = count($groupedBszis);
+$bszisPenerimaLabel = ($bszisGroupCount > 1)
+    ? (strtoupper(clean($skz['dinas_instansi'])) . ' (' . $bszisGroupCount . ' REKANAN)')
+    : strtoupper(clean($skz['nama_badan_usaha']));
+
+function render_bszis_rincian_section(array $skz, array $groupedBszis, string $nilaiZisFormatted): void
+{
+    $groupCount = count($groupedBszis);
+    $noGroup = 1;
+    foreach ($groupedBszis as $grp) {
+        $items = $grp['items'];
+        $count = count($items);
+        if ($groupCount > 1) {
+            echo '<div style="font-weight:bold; font-size:9.5pt; margin: 8px 0 3px;">' . ($noGroup++) . '. ' . strtoupper(clean($grp['nama'])) . '</div>';
+        }
+        echo '<table class="table-rincian" style="' . ($groupCount > 1 ? 'margin-bottom:6px;' : '') . '">';
+        echo '<thead><tr>'
+            . '<th style="width: 140px;">Objek ZIS</th>'
+            . '<th>Uraian</th>'
+            . '<th style="width: 90px;">Via</th>'
+            . '<th style="width: 140px;">Jumlah</th>'
+            . '</tr></thead><tbody>';
+
+        $subZis = 0;
+        foreach ($items as $idx => $item) {
+            $zVal = (float)$item['nilai_zis'];
+            $subZis += $zVal;
+            $itemZisFmt = number_format($zVal, 0, ',', '.');
+            $uraianText = ($count > 1 ? (($idx + 1) . '. ') : '') . strtoupper(clean($item['uraian_pekerjaan']));
+
+            echo '<tr>';
+            if ($idx === 0) {
+                echo '<td class="col-objek"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['objek_zis'])) . '</td>';
+            }
+            echo '<td class="col-uraian"><strong>' . $uraianText . '</strong></td>';
+            if ($idx === 0) {
+                echo '<td class="col-via"' . ($count > 1 ? ' rowspan="' . $count . '"' : '') . '>' . strtoupper(clean($skz['via_pembayaran'])) . '</td>';
+            }
+            echo '<td class="col-jumlah">Rp &nbsp; ' . (($groupCount === 1 && $count === 1) ? $nilaiZisFormatted : $itemZisFmt) . '</td>';
+            echo '</tr>';
+        }
+
+        $subFmt = number_format($subZis, 0, ',', '.');
+        echo '<tr class="tr-total">';
+        echo '<td colspan="3" style="text-align: left; font-weight: bold; padding-left: 12px;">' . ($groupCount > 1 ? 'Subtotal' : 'Total') . '</td>';
+        echo '<td class="col-jumlah">Rp &nbsp; ' . ($groupCount === 1 ? $nilaiZisFormatted : $subFmt) . '</td>';
+        echo '</tr>';
+        echo '</tbody></table>';
+    }
+
+    if ($groupCount > 1) {
+        echo '<table class="table-rincian" style="margin-top:4px;"><tbody><tr class="tr-total">';
+        echo '<td style="text-align: left; font-weight: bold; padding-left: 12px;">TOTAL KESELURUHAN (' . $groupCount . ' PENGADA)</td>';
+        echo '<td class="col-jumlah" style="width: 140px;">Rp &nbsp; ' . $nilaiZisFormatted . '</td>';
+        echo '</tr></tbody></table>';
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -431,7 +475,7 @@ function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZi
                 <tr>
                     <td class="info-td-label">Telah terima dari</td>
                     <td class="info-td-colon">:</td>
-                    <td><strong><?= strtoupper(clean($skz['nama_badan_usaha'])) ?></strong></td>
+                    <td><strong><?= $bszisPenerimaLabel ?></strong></td>
                 </tr>
                 <tr>
                     <td class="info-td-label">NPWZ</td>
@@ -456,19 +500,7 @@ function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZi
             </table>
 
             <!-- Tabel Rincian -->
-            <table class="table-rincian">
-                <thead>
-                    <tr>
-                        <th style="width: 140px;">Objek ZIS</th>
-                        <th>Uraian</th>
-                        <th style="width: 90px;">Via</th>
-                        <th style="width: 140px;">Jumlah</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php render_bszis_rincian_tbody($skz, $skzItems, $nilaiZisFormatted); ?>
-                </tbody>
-            </table>
+            <?php render_bszis_rincian_section($skz, $groupedBszis, $nilaiZisFormatted); ?>
 
             <!-- Kalimat Doa -->
             <div class="doa-note">
@@ -526,7 +558,7 @@ function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZi
             <!-- Baris Penerima & Tanggal -->
             <div class="lembar2-top-info">
                 <div>
-                    Telah terima dari : <strong><?= strtoupper(clean($skz['nama_badan_usaha'])) ?></strong>
+                    Telah terima dari : <strong><?= $bszisPenerimaLabel ?></strong>
                 </div>
                 <div>
                     TANGGAL : <?= $tglSuratFormat ?>
@@ -534,19 +566,7 @@ function render_bszis_rincian_tbody(array $skz, array $skzItems, string $nilaiZi
             </div>
 
             <!-- Tabel Rincian Lembar 2 -->
-            <table class="table-rincian">
-                <thead>
-                    <tr>
-                        <th style="width: 140px;">Objek ZIS</th>
-                        <th>Uraian</th>
-                        <th style="width: 90px;">Via</th>
-                        <th style="width: 140px;">Jumlah</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php render_bszis_rincian_tbody($skz, $skzItems, $nilaiZisFormatted); ?>
-                </tbody>
-            </table>
+            <?php render_bszis_rincian_section($skz, $groupedBszis, $nilaiZisFormatted); ?>
 
             <!-- Kolom Kotak Paraf di Kiri Bawah -->
             <div style="padding: 5px 0 8px 0;">
