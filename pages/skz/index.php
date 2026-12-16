@@ -174,19 +174,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $tglSurat = $row['tanggal_surat'] ?: date('Y-m-d');
         $nomorUrut = $row['nomor_urut'];
         $nomorSurat = $row['nomor_surat'];
-        if (empty($nomorSurat) || empty($nomorUrut)) {
-            $next = get_next_skz_nomor($conn, $tglSurat);
-            $nomorUrut = $next['urut'];
-            $nomorSurat = $next['nomor_surat'];
+        $lockTahun = null;
+        $okUpd = false;
+        $errMsg = '';
+
+        try {
+            if (empty($nomorSurat) || empty($nomorUrut)) {
+                $allocated = allocate_unique_skz_nomor($conn, $tglSurat, null, null, true);
+                $nomorUrut = $allocated['urut'];
+                $nomorSurat = $allocated['nomor_surat'];
+                $lockTahun = $allocated['tahun'];
+            }
+
+            $petugas = current_user()['full_name'] ?? 'Petugas Amil';
+            $uid = (int)(current_user()['id'] ?? 0);
+            $now = date('Y-m-d H:i:s');
+
+            $upd = $conn->prepare("UPDATE surat_ketetapan_zakat SET status = 'approved', nomor_urut = ?, nomor_surat = ?, nama_petugas = ?, catatan_verifikasi = ?, verified_by = ?, verified_at = ? WHERE id = ?");
+            $upd->bind_param('isssisi', $nomorUrut, $nomorSurat, $petugas, $catatan, $uid, $now, $id);
+            $okUpd = $upd->execute();
+            if (!$okUpd) {
+                $errMsg = $conn->error;
+            }
+            $upd->close();
+        } finally {
+            if ($lockTahun !== null) {
+                release_skz_nomor_lock($conn, $lockTahun);
+            }
         }
 
-        $petugas = current_user()['full_name'] ?? 'Petugas Amil';
-        $uid = (int)(current_user()['id'] ?? 0);
-        $now = date('Y-m-d H:i:s');
-
-        $upd = $conn->prepare("UPDATE surat_ketetapan_zakat SET status = 'approved', nomor_urut = ?, nomor_surat = ?, nama_petugas = ?, catatan_verifikasi = ?, verified_by = ?, verified_at = ? WHERE id = ?");
-        $upd->bind_param('isssisi', $nomorUrut, $nomorSurat, $petugas, $catatan, $uid, $now, $id);
-        if ($upd->execute()) {
+        if ($okUpd) {
             log_audit('APPROVE_SKZ', 'surat_ketetapan_zakat', $id, "Menyetujui SKZ Online ({$row['kode_registrasi']}) -> Nomor {$nomorSurat}");
             echo json_encode([
                 'success' => true,
@@ -195,9 +212,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'id' => $id
             ]);
         } else {
-            echo json_encode(['success' => false, 'message' => 'Gagal menyetujui permohonan: ' . $conn->error]);
+            echo json_encode(['success' => false, 'message' => 'Gagal menyetujui permohonan: ' . $errMsg]);
         }
-        $upd->close();
         exit;
     }
 

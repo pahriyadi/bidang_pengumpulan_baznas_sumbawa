@@ -213,6 +213,75 @@ function get_next_skz_nomor(?mysqli $conn = null, ?string $tgl = null): array
 }
 
 /**
+ * Kunci penomoran SKZ per tahun agar input bersamaan antar admin tetap berurutan
+ */
+function acquire_skz_nomor_lock(mysqli $conn, string $tahun): bool
+{
+    $lockName = 'skz_nomor_' . preg_replace('/[^0-9]/', '', $tahun);
+    $stmt = $conn->prepare("SELECT GET_LOCK(?, 10) AS got_lock");
+    if (!$stmt) return false;
+    $stmt->bind_param('s', $lockName);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return ((int)($row['got_lock'] ?? 0) === 1);
+}
+
+function release_skz_nomor_lock(mysqli $conn, string $tahun): void
+{
+    $lockName = 'skz_nomor_' . preg_replace('/[^0-9]/', '', $tahun);
+    $stmt = $conn->prepare("SELECT RELEASE_LOCK(?)");
+    if ($stmt) {
+        $stmt->bind_param('s', $lockName);
+        $stmt->execute();
+        $stmt->close();
+    }
+}
+
+/**
+ * Alokasikan nomor urut & nomor surat unik saat menyimpan/menyetujui SKZ.
+ * Jika nomor bentrok (karena 2 admin input bersamaan) atau mode otomatis, ambil nomor urut terbaru.
+ * Pada tahun baru, nomor otomatis kembali dimulai dari 1.
+ */
+function allocate_unique_skz_nomor(mysqli $conn, string $tgl, ?int $requestedUrut = null, ?string $requestedNomor = null, bool $preferAuto = true): array
+{
+    $tgl = $tgl ?: date('Y-m-d');
+    $tahun = date('Y', strtotime($tgl));
+
+    acquire_skz_nomor_lock($conn, $tahun);
+
+    $needsFresh = $preferAuto || empty($requestedNomor) || ($requestedUrut === null || $requestedUrut <= 0);
+    if (!$needsFresh) {
+        // Cek apakah nomor_urut atau nomor_surat sudah dipakai di tahun yang sama
+        $chk = $conn->prepare("SELECT id FROM surat_ketetapan_zakat WHERE YEAR(tanggal_surat) = ? AND status = 'approved' AND (nomor_urut = ? OR nomor_surat = ?) LIMIT 1");
+        if ($chk) {
+            $chk->bind_param('sis', $tahun, $requestedUrut, $requestedNomor);
+            $chk->execute();
+            $exists = $chk->get_result()->num_rows > 0;
+            $chk->close();
+            if ($exists) {
+                $needsFresh = true;
+            }
+        }
+    }
+
+    if ($needsFresh) {
+        $fresh = get_next_skz_nomor($conn, $tgl);
+        return [
+            'urut' => $fresh['urut'],
+            'nomor_surat' => $fresh['nomor_surat'],
+            'tahun' => $tahun
+        ];
+    }
+
+    return [
+        'urut' => (int)$requestedUrut,
+        'nomor_surat' => (string)$requestedNomor,
+        'tahun' => $tahun
+    ];
+}
+
+/**
  * Generate Kode Registrasi Unik untuk permohonan SKZ Online (contoh: REG-2612-A7F9)
  */
 function generate_skz_kode_registrasi(?mysqli $conn = null): string

@@ -75,6 +75,15 @@ $kategoriList = get_kategori_upz_list();
 $jenisList = get_jenis_pembayaran_list();
 $metodeList = get_metode_pembayaran_list();
 
+// Handle AJAX Preview Nomor Surat saat tanggal berubah (misal pergantian tahun)
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'preview_nomor') {
+    header('Content-Type: application/json');
+    $tglPreview = trim($_GET['tanggal_surat'] ?? date('Y-m-d'));
+    $next = get_next_skz_nomor($conn, $tglPreview);
+    echo json_encode(['success' => true, 'urut' => $next['urut'], 'nomor_surat' => $next['nomor_surat']]);
+    exit;
+}
+
 // Handle AJAX Quick Create UPZ langsung dari form SKZ
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'quick_create_upz') {
     header('Content-Type: application/json');
@@ -301,23 +310,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('skz_form', 'Gagal memperbarui SKZ: ' . $conn->error, 'danger');
             }
         } else {
-            $stmt = $conn->prepare("INSERT INTO surat_ketetapan_zakat (
-                nomor_urut, nomor_surat, tanggal_surat, nama_pimpinan, jabatan_pimpinan, kota_surat,
-                id_upz_badan_usaha, nama_badan_usaha, alamat_badan_usaha, id_upz_dinas, dinas_instansi,
-                paket_pekerjaan, nilai_kontrak, persentase_keuntungan, estimasi_keuntungan, persentase_zis,
-                nilai_zis, id_objek_zis, objek_zis, id_metode_pembayaran, via_pembayaran,
-                nama_penyetor, nama_petugas, user_id, keterangan
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->bind_param('isssssississdddddisssssis',
-                $nomor_urut, $nomor_surat, $tanggal_surat, $nama_pimpinan, $jabatan_pimpinan, $kota_surat,
-                $id_upz_badan_usaha, $nama_badan_usaha, $alamat_badan_usaha, $id_upz_dinas, $dinas_instansi,
-                $paket_pekerjaan, $nilai_kontrak, $persentase_keuntungan, $estimasi_keuntungan, $persentase_zis,
-                $nilai_zis, $id_objek_zis, $objek_zis, $id_metode_pembayaran, $via_pembayaran,
-                $nama_penyetor, $nama_petugas, $user_id, $keterangan
-            );
-            $success = $stmt->execute();
-            $newId = $conn->insert_id;
-            $stmt->close();
+            $autoNomorInitial = trim($_POST['auto_nomor_initial'] ?? '');
+            $preferAuto = ($autoNomorInitial !== '' && $nomor_surat === $autoNomorInitial);
+            $allocated = allocate_unique_skz_nomor($conn, $tanggal_surat, $nomor_urut, $nomor_surat, $preferAuto);
+            $nomor_urut = $allocated['urut'];
+            $nomor_surat = $allocated['nomor_surat'];
+
+            $success = false;
+            $newId = 0;
+            try {
+                $stmt = $conn->prepare("INSERT INTO surat_ketetapan_zakat (
+                    nomor_urut, nomor_surat, tanggal_surat, nama_pimpinan, jabatan_pimpinan, kota_surat,
+                    id_upz_badan_usaha, nama_badan_usaha, alamat_badan_usaha, id_upz_dinas, dinas_instansi,
+                    paket_pekerjaan, nilai_kontrak, persentase_keuntungan, estimasi_keuntungan, persentase_zis,
+                    nilai_zis, id_objek_zis, objek_zis, id_metode_pembayaran, via_pembayaran,
+                    nama_penyetor, nama_petugas, user_id, keterangan
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param('isssssississdddddisssssis',
+                    $nomor_urut, $nomor_surat, $tanggal_surat, $nama_pimpinan, $jabatan_pimpinan, $kota_surat,
+                    $id_upz_badan_usaha, $nama_badan_usaha, $alamat_badan_usaha, $id_upz_dinas, $dinas_instansi,
+                    $paket_pekerjaan, $nilai_kontrak, $persentase_keuntungan, $estimasi_keuntungan, $persentase_zis,
+                    $nilai_zis, $id_objek_zis, $objek_zis, $id_metode_pembayaran, $via_pembayaran,
+                    $nama_penyetor, $nama_petugas, $user_id, $keterangan
+                );
+                $success = $stmt->execute();
+                $newId = $conn->insert_id;
+                $stmt->close();
+            } finally {
+                release_skz_nomor_lock($conn, $allocated['tahun']);
+            }
 
             if ($success) {
                 save_skz_items($conn, $newId, $itemsToSave);
@@ -345,6 +366,7 @@ $flash = get_flash('skz_form');
 
         <form method="POST" id="formSkz">
             <input type="hidden" name="nomor_urut" id="nomor_urut" value="<?= clean($data['nomor_urut']) ?>">
+            <input type="hidden" name="auto_nomor_initial" id="auto_nomor_initial" value="<?= $isEdit ? '' : clean($data['nomor_surat']) ?>">
 
             <!-- KARTU 1: DATA ADMINISTRASI & PENOMORAN -->
             <div class="card shadow-none mb-4" style="border: 1px solid #b8b8b8;">
@@ -731,6 +753,25 @@ $flash = get_flash('skz_form');
 
 <script>
 $(document).ready(function() {
+    <?php if (!$isEdit): ?>
+    $('#tanggal_surat').on('change', function() {
+        var tgl = $(this).val();
+        if (!tgl) return;
+        var currentVal = $('#nomor_surat').val();
+        var autoInit = $('#auto_nomor_initial').val();
+        // Update preview otomatis jika user belum mengubah nomor surat secara manual
+        if (currentVal === autoInit || currentVal === '') {
+            $.getJSON(window.location.pathname, { action: 'preview_nomor', tanggal_surat: tgl }, function(resp) {
+                if (resp && resp.success) {
+                    $('#nomor_urut').val(resp.urut);
+                    $('#nomor_surat').val(resp.nomor_surat);
+                    $('#auto_nomor_initial').val(resp.nomor_surat);
+                }
+            });
+        }
+    });
+    <?php endif; ?>
+
     $('.select2').select2({
         theme: 'bootstrap4',
         placeholder: '-- Pilih --',
