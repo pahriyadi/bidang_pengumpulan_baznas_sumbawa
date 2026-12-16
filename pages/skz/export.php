@@ -48,7 +48,7 @@ if (!empty($dinas_arr)) {
 }
 if (!empty($badan_usaha_arr)) {
     $in_p = implode(',', array_fill(0, count($badan_usaha_arr), '?'));
-    $where[] = "s.nama_badan_usaha IN ($in_p)";
+    $where[] = "COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) IN ($in_p)";
     $types .= str_repeat('s', count($badan_usaha_arr));
     foreach ($badan_usaha_arr as $v) $params[] = $v;
 }
@@ -71,7 +71,7 @@ if (!empty($petugas_arr)) {
     foreach ($petugas_arr as $v) $params[] = $v;
 }
 if ($keyword !== '') {
-    $where[] = "(s.nomor_surat LIKE ? OR s.paket_pekerjaan LIKE ? OR s.nama_penyetor LIKE ? OR s.nama_badan_usaha LIKE ? OR s.dinas_instansi LIKE ?)";
+    $where[] = "(s.nomor_surat LIKE ? OR COALESCE(NULLIF(si.uraian_pekerjaan, ''), s.paket_pekerjaan) LIKE ? OR s.nama_penyetor LIKE ? OR COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) LIKE ? OR s.dinas_instansi LIKE ?)";
     $types .= "sssss";
     $kwWild = '%' . $keyword . '%';
     for ($k = 0; $k < 5; $k++) $params[] = $kwWild;
@@ -80,10 +80,27 @@ if ($keyword !== '') {
 $where_sql = implode(" AND ", $where);
 
 $sql = "
-    SELECT s.*
+    SELECT
+        s.id,
+        s.nomor_urut,
+        s.nomor_surat,
+        s.tanggal_surat,
+        s.dinas_instansi,
+        s.objek_zis,
+        s.via_pembayaran,
+        s.nama_penyetor,
+        s.nama_petugas,
+        s.persentase_keuntungan,
+        s.persentase_zis,
+        COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) AS nama_badan_usaha,
+        COALESCE(NULLIF(si.uraian_pekerjaan, ''), s.paket_pekerjaan) AS paket_pekerjaan,
+        COALESCE(si.nilai_kontrak, s.nilai_kontrak) AS nilai_kontrak,
+        COALESCE(si.estimasi_keuntungan, s.estimasi_keuntungan) AS estimasi_keuntungan,
+        COALESCE(si.nilai_zis, s.nilai_zis) AS nilai_zis
     FROM surat_ketetapan_zakat s
+    LEFT JOIN surat_ketetapan_zakat_items si ON si.id_skz = s.id
     WHERE {$where_sql}
-    ORDER BY s.tanggal_surat ASC, s.nomor_urut ASC, s.id ASC
+    ORDER BY s.tanggal_surat ASC, s.nomor_urut ASC, s.id ASC, si.urutan ASC, si.id ASC
 ";
 $stmt = $conn->prepare($sql);
 $stmt->bind_param($types, ...$params);

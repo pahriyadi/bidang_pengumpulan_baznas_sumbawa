@@ -45,7 +45,7 @@ if (!empty($dinas_arr)) {
 }
 if (!empty($badan_usaha_arr)) {
     $in_p = implode(',', array_fill(0, count($badan_usaha_arr), '?'));
-    $where[] = "s.nama_badan_usaha IN ($in_p)";
+    $where[] = "COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) IN ($in_p)";
     $types .= str_repeat('s', count($badan_usaha_arr));
     foreach ($badan_usaha_arr as $v) $params[] = $v;
 }
@@ -68,7 +68,7 @@ if (!empty($petugas_arr)) {
     foreach ($petugas_arr as $v) $params[] = $v;
 }
 if ($keyword !== '') {
-    $where[] = "(s.nomor_surat LIKE ? OR s.paket_pekerjaan LIKE ? OR s.nama_penyetor LIKE ? OR s.nama_badan_usaha LIKE ? OR s.dinas_instansi LIKE ?)";
+    $where[] = "(s.nomor_surat LIKE ? OR COALESCE(NULLIF(si.uraian_pekerjaan, ''), s.paket_pekerjaan) LIKE ? OR s.nama_penyetor LIKE ? OR COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) LIKE ? OR s.dinas_instansi LIKE ?)";
     $types .= "sssss";
     $kwWild = '%' . $keyword . '%';
     for ($k = 0; $k < 5; $k++) $params[] = $kwWild;
@@ -94,9 +94,9 @@ $rDinas = $conn->query("SELECT DISTINCT dinas_instansi FROM surat_ketetapan_zaka
 if ($rDinas) {
     while ($d = $rDinas->fetch_assoc()) $dinasSet[trim($d['dinas_instansi'])] = true;
 }
-$rBu = $conn->query("SELECT DISTINCT nama_badan_usaha FROM surat_ketetapan_zakat WHERE nama_badan_usaha IS NOT NULL AND nama_badan_usaha != '' ORDER BY nama_badan_usaha ASC");
+$rBu = $conn->query("SELECT DISTINCT COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) AS nama_bu FROM surat_ketetapan_zakat s LEFT JOIN surat_ketetapan_zakat_items si ON si.id_skz = s.id WHERE s.status = 'approved' HAVING nama_bu IS NOT NULL AND nama_bu != '' ORDER BY nama_bu ASC");
 if ($rBu) {
-    while ($b = $rBu->fetch_assoc()) $badanUsahaSet[trim($b['nama_badan_usaha'])] = true;
+    while ($b = $rBu->fetch_assoc()) $badanUsahaSet[trim($b['nama_bu'])] = true;
 }
 $dinasOptions = array_keys($dinasSet);
 sort($dinasOptions);
@@ -137,12 +137,29 @@ if ($rUsers) {
 $petugasOptions = array_keys($petugasSet);
 sort($petugasOptions);
 
-// --- Fetch Filtered SKZ Records ---
+// --- Fetch Filtered SKZ Records (Dipecah per item transaksi pengada & paket) ---
 $sql = "
-    SELECT s.*
+    SELECT
+        s.id,
+        s.nomor_urut,
+        s.nomor_surat,
+        s.tanggal_surat,
+        s.dinas_instansi,
+        s.objek_zis,
+        s.via_pembayaran,
+        s.nama_penyetor,
+        s.nama_petugas,
+        s.persentase_keuntungan,
+        s.persentase_zis,
+        COALESCE(NULLIF(si.nama_badan_usaha, ''), s.nama_badan_usaha) AS nama_badan_usaha,
+        COALESCE(NULLIF(si.uraian_pekerjaan, ''), s.paket_pekerjaan) AS paket_pekerjaan,
+        COALESCE(si.nilai_kontrak, s.nilai_kontrak) AS nilai_kontrak,
+        COALESCE(si.estimasi_keuntungan, s.estimasi_keuntungan) AS estimasi_keuntungan,
+        COALESCE(si.nilai_zis, s.nilai_zis) AS nilai_zis
     FROM surat_ketetapan_zakat s
+    LEFT JOIN surat_ketetapan_zakat_items si ON si.id_skz = s.id
     WHERE {$where_sql}
-    ORDER BY s.tanggal_surat DESC, s.nomor_urut DESC, s.id DESC
+    ORDER BY s.tanggal_surat DESC, s.nomor_urut DESC, s.id DESC, si.urutan ASC, si.id ASC
 ";
 $stmt = $conn->prepare($sql);
 $stmt->bind_param($types, ...$params);
@@ -150,6 +167,7 @@ $stmt->execute();
 $res = $stmt->get_result();
 
 $skzRows = [];
+$uniqueSkzIds = [];
 $total_kontrak = 0.0;
 $total_estimasi_laba = 0.0;
 $total_zis = 0.0;
@@ -229,6 +247,7 @@ while ($row = $res->fetch_assoc()) {
     $groupedBadanUsaha[$bu]['total_laba'] += $laba;
     $groupedBadanUsaha[$bu]['total_zis'] += $zis;
 
+    $uniqueSkzIds[$row['id']] = true;
     $skzRows[] = $row;
 }
 $stmt->close();
@@ -249,7 +268,7 @@ include __DIR__ . '/../../inc/header.php';
                 <p>Total Nilai Ketetapan ZIS</p>
             </div>
             <div class="icon"><i class="fas fa-hand-holding-usd"></i></div>
-            <span class="small-box-footer">Dari <?= number_format(count($skzRows), 0, ',', '.') ?> Dokumen SKZ &amp; BSZIS</span>
+            <span class="small-box-footer">Dari <?= number_format(count($skzRows), 0, ',', '.') ?> Transaksi (<?= number_format(count($uniqueSkzIds), 0, ',', '.') ?> Dokumen SKZ)</span>
         </div>
     </div>
     <div class="col-lg-3 col-6 mb-3">
