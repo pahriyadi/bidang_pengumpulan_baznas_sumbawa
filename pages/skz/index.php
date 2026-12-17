@@ -152,6 +152,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $row['lampiran_dokumen_url'] = !empty($row['lampiran_dokumen']) ? base_url($row['lampiran_dokumen']) : '';
             $row['lampiran_arsip_url'] = !empty($row['lampiran_arsip']) ? base_url($row['lampiran_arsip']) : '';
+            $row['items'] = get_skz_items($conn, $row);
             echo json_encode(['success' => true, 'data' => $row]);
         }
         exit;
@@ -428,6 +429,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        // Pengaturan Rekening Transfer & QRIS BAZNAS Sumbawa
+        $updates['skz_rekening_transfer'] = trim($_POST['skz_rekening_transfer'] ?? '');
+
+        if (!empty($_POST['reset_qris'])) {
+            $oldQris = get_setting('skz_qris_path');
+            if (!empty($oldQris)) {
+                $fullOld = __DIR__ . '/../../' . ltrim($oldQris, '/\\');
+                if (file_exists($fullOld)) {
+                    @unlink($fullOld);
+                }
+            }
+            $updates['skz_qris_path'] = '';
+        }
+
+        if (isset($_FILES['skz_qris']) && $_FILES['skz_qris']['error'] === UPLOAD_ERR_OK) {
+            $file = $_FILES['skz_qris'];
+            $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+            $allowed = ['png', 'jpg', 'jpeg', 'svg', 'webp'];
+            if (in_array($ext, $allowed, true) && $file['size'] <= 2 * 1024 * 1024) {
+                $uploadDir = __DIR__ . '/../../assets/uploads/skz_qris/';
+                if (!is_dir($uploadDir)) {
+                    @mkdir($uploadDir, 0755, true);
+                }
+                $newFileName = 'qris_baznas_' . time() . '.' . $ext;
+                if (move_uploaded_file($file['tmp_name'], $uploadDir . $newFileName)) {
+                    $oldQris = get_setting('skz_qris_path');
+                    if (!empty($oldQris)) {
+                        $fullOld = __DIR__ . '/../../' . ltrim($oldQris, '/\\');
+                        if (file_exists($fullOld)) {
+                            @unlink($fullOld);
+                        }
+                    }
+                    $updates['skz_qris_path'] = 'assets/uploads/skz_qris/' . $newFileName;
+                }
+            }
+        }
+
         foreach ($updates as $k => $v) {
             $stmt = $conn->prepare("INSERT INTO website_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->bind_param('sss', $k, $v, $v);
@@ -455,6 +493,9 @@ $skzNotifEnabled = get_setting('skz_notif_sound_enabled', '1') === '1';
 $skzNotifPreset = get_setting('skz_notif_sound_preset', 'boing_alarm');
 $skzNotifSoundPath = get_setting('skz_notif_sound_path', '');
 $skzNotifSoundUrl = !empty($skzNotifSoundPath) ? base_url($skzNotifSoundPath) : '';
+$skzRekeningTransfer = get_setting('skz_rekening_transfer', '');
+$skzQrisUrl = get_skz_qris_url();
+$skzHasCustomQris = !empty($skzQrisUrl);
 $pendingCount = get_skz_pending_count($conn);
 $publicFormUrl = base_url('skz_online_baznas.php');
 
@@ -644,6 +685,33 @@ include __DIR__ . '/../../inc/header.php';
                             </small>
                         </div>
                     </div>
+
+                    <hr>
+                    <div class="form-group">
+                        <label class="font-weight-bold"><i class="fas fa-university mr-1 text-success"></i>Rekening Transfer BAZNAS Sumbawa (Portal Online)</label>
+                        <textarea class="form-control" name="skz_rekening_transfer" rows="3" placeholder="Contoh: Bank NTB Syariah: 001-01-00000-0 (a.n. BAZNAS Kab. Sumbawa)"><?= clean($skzRekeningTransfer) ?></textarea>
+                        <small class="text-muted">Otomatis tampil di halaman permohonan online jika pemohon memilih pembayaran Transfer / Non-Tunai.</small>
+                    </div>
+
+                    <div class="form-group mb-0">
+                        <label class="font-weight-bold"><i class="fas fa-qrcode mr-1 text-primary"></i>Gambar QRIS BAZNAS Sumbawa</label>
+                        <div class="d-flex align-items-center flex-wrap">
+                            <div class="mr-3 mb-2" style="width: 110px; height: 110px; border: 1px solid #ced4da; background: #fff; display: flex; align-items: center; justify-content: center; padding: 4px; border-radius: 4px;">
+                                <img id="previewSkzQris" src="<?= $skzQrisUrl ?: '' ?>" style="<?= empty($skzQrisUrl) ? 'display:none;' : '' ?>max-width: 100%; max-height: 100%; object-fit: contain;">
+                                <span id="textNoQris" class="text-muted font-italic text-center" style="<?= !empty($skzQrisUrl) ? 'display:none;' : '' ?>font-size: 0.75rem;">(Belum ada QRIS)</span>
+                            </div>
+                            <div class="mb-2" style="flex: 1; min-width: 200px;">
+                                <input type="file" name="skz_qris" id="inputSkzQris" accept="image/png,image/jpeg,image/jpg,image/svg+xml,image/webp" class="form-control-file">
+                                <small class="text-muted d-block mt-1">Format: PNG/JPG/WEBP (Maks. 2MB). Tampil otomatis bersama info rekening saat pemohon memilih Transfer.</small>
+                                <?php if ($skzHasCustomQris): ?>
+                                    <button type="button" class="btn btn-outline-danger btn-xs mt-1" id="btnResetQris">
+                                        <i class="fas fa-trash-alt mr-1"></i>Hapus Gambar QRIS
+                                    </button>
+                                <?php endif; ?>
+                                <input type="hidden" name="reset_qris" id="reset_qris" value="0">
+                            </div>
+                        </div>
+                    </div>
                 </div>
                 <div class="modal-footer bg-light">
                     <button type="button" class="btn btn-outline-secondary" data-dismiss="modal">Batal</button>
@@ -818,6 +886,26 @@ $(document).ready(function() {
         }
     });
 
+    // Preview & Reset QRIS
+    $('#inputSkzQris').on('change', function(e) {
+        if (this.files && this.files[0]) {
+            var reader = new FileReader();
+            reader.onload = function(evt) {
+                $('#previewSkzQris').attr('src', evt.target.result).show();
+                $('#textNoQris').hide();
+                $('#reset_qris').val('0');
+            };
+            reader.readAsDataURL(this.files[0]);
+        }
+    });
+    $('#btnResetQris').on('click', function() {
+        $('#reset_qris').val('1');
+        $('#previewSkzQris').attr('src', '').hide();
+        $('#textNoQris').show();
+        $('#inputSkzQris').val('');
+        $(this).hide();
+    });
+
     // Tombol Reset TTD
     $('#btnResetTtd').on('click', function() {
         $('#reset_ttd').val('1');
@@ -970,6 +1058,24 @@ function renderFilePreviewHtml(url, emptyText) {
     return out;
 }
 
+function renderSkzItemsMiniTable(items) {
+    if (!items || !items.length) return '';
+    var rows = '';
+    for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        rows += '<tr>'
+            + '<td class="text-center">' + (i + 1) + '</td>'
+            + '<td><strong>' + escHtml(it.nama_badan_usaha || '-') + '</strong></td>'
+            + '<td>' + escHtml(it.uraian_pekerjaan || '-') + '</td>'
+            + '<td class="text-right">' + fmtRp(it.nilai_kontrak) + '</td>'
+            + '<td class="text-right text-success font-weight-bold">' + fmtRp(it.nilai_zis) + '</td>'
+            + '</tr>';
+    }
+    return '<div class="table-responsive mt-2 mb-2"><table class="table table-bordered table-sm mb-0" style="font-size:0.82rem;">'
+        + '<thead class="bg-light"><tr><th width="5%" class="text-center">No</th><th width="25%">Badan Usaha / Pengada</th><th>Paket Pekerjaan</th><th width="17%" class="text-right">Kontrak</th><th width="15%" class="text-right">ZIS</th></tr></thead>'
+        + '<tbody>' + rows + '</tbody></table></div>';
+}
+
 function openDetailModal(id) {
     $('#detailModalBody').html('<div class="text-center py-4"><i class="fa fa-spinner fa-spin fa-2x text-secondary"></i></div>');
     $('#detailModal').modal('show');
@@ -1004,7 +1110,8 @@ function openDetailModal(id) {
             + (d.catatan_verifikasi ? '<tr><th>Catatan Verifikasi</th><td>' + escHtml(d.catatan_verifikasi) + '</td></tr>' : '')
             + '<tr><th>Dokumen Pendukung / Bukti Transfer</th><td>' + renderFilePreviewHtml(d.lampiran_dokumen_url, 'Tidak ada lampiran dokumen.') + '</td></tr>'
             + '<tr><th>Arsip Bertanda Tangan &amp; Stempel</th><td>' + renderFilePreviewHtml(d.lampiran_arsip_url, 'Belum ada arsip scan yang diunggah pemohon.') + '</td></tr>'
-            + '</table>';
+            + '</table>'
+            + (d.items && d.items.length > 1 ? '<div class="font-weight-bold small mb-1">Rincian ' + d.items.length + ' Pengada &amp; Paket Pekerjaan:</div>' + renderSkzItemsMiniTable(d.items) : '');
         $('#detailModalBody').html(html);
     }, 'json');
 }
@@ -1042,6 +1149,7 @@ function openVerifyModal(id) {
             + (d.keterangan ? '<tr><th>Keterangan Pemohon</th><td>' + escHtml(d.keterangan) + '</td></tr>' : '')
             + '<tr><th>Dokumen Pendukung</th><td>' + lampHtml + '</td></tr>'
             + '</table>'
+            + (d.items && d.items.length > 1 ? '<div class="font-weight-bold small mb-1">Rincian ' + d.items.length + ' Pengada &amp; Paket Pekerjaan:</div>' + renderSkzItemsMiniTable(d.items) : '')
             + '<div class="form-group mb-0">'
             + '<label class="font-weight-bold">Catatan Verifikasi / Alasan Penolakan</label>'
             + '<textarea id="inputCatatanVerifikasi" class="form-control" rows="2" placeholder="Opsional jika disetujui, wajib diisi jika menolak permohonan...">' + escHtml(d.catatan_verifikasi || '') + '</textarea>'

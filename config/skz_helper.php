@@ -149,7 +149,9 @@ function ensure_skz_table(?mysqli $conn = null): void
         'skz_telepon_kantor' => '082 342 569 646',
         'skz_notif_sound_enabled' => '1',
         'skz_notif_sound_preset' => 'boing_alarm',
-        'skz_notif_sound_path' => ''
+        'skz_notif_sound_path' => '',
+        'skz_rekening_transfer' => "Bank NTB Syariah: 001-01-00000-0 (a.n. BAZNAS Kabupaten Sumbawa)\nBSI (Bank Syariah Indonesia): 7000-0000-00 (a.n. BAZNAS Kabupaten Sumbawa)",
+        'skz_qris_path' => ''
     ];
 
     foreach ($defaultSettings as $k => $v) {
@@ -397,6 +399,21 @@ function get_skz_ttd_url(): ?string
         $fullPath = __DIR__ . '/../' . ltrim($customTtd, '/\\');
         if (file_exists($fullPath)) {
             return base_url($customTtd);
+        }
+    }
+    return null;
+}
+
+/**
+ * Ambil URL gambar QRIS BAZNAS Sumbawa jika sudah diunggah
+ */
+function get_skz_qris_url(): ?string
+{
+    $customQris = get_setting('skz_qris_path');
+    if (!empty($customQris)) {
+        $fullPath = __DIR__ . '/../' . ltrim($customQris, '/\\');
+        if (file_exists($fullPath)) {
+            return base_url($customQris);
         }
     }
     return null;

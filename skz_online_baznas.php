@@ -14,12 +14,24 @@ if ($skzProfitPercent <= 0) {
 $skzZisPercent = 2.50;
 $skzAlamat = get_setting('skz_alamat_kantor', 'Jl. Hasanuddin No. 01 Kelurahan Bugis Kec. Sumbawa');
 $skzTelp = get_setting('skz_telepon_kantor', '082 342 569 646');
+$skzRekeningTransfer = get_setting('skz_rekening_transfer', '');
+$skzQrisUrl = get_skz_qris_url();
 $logoUrl = get_skz_logo_url();
 
 // Ambil referensi untuk dropdown form
 $dinasList = $conn->query("SELECT u.id, u.nama_upz FROM upz u LEFT JOIN kategori_upz k ON u.id_kategori_upz = k.id WHERE k.nama_kategori LIKE '%Dinas%' OR k.nama_kategori LIKE '%Instansi%' OR k.nama_kategori LIKE '%OPD%' OR u.nama_upz LIKE 'Dinas%' OR u.nama_upz LIKE 'Badan%' OR u.nama_upz LIKE 'Bagian%' OR u.nama_upz LIKE 'Kecamatan%' OR u.nama_upz LIKE 'RSUD%' ORDER BY u.nama_upz ASC")->fetch_all(MYSQLI_ASSOC);
 if (empty($dinasList)) {
     $dinasList = $conn->query("SELECT id, nama_upz FROM upz ORDER BY nama_upz ASC")->fetch_all(MYSQLI_ASSOC);
+}
+$allUpzList = $conn->query("SELECT id, nama_upz FROM upz ORDER BY nama_upz ASC")->fetch_all(MYSQLI_ASSOC);
+$upzMapById = [];
+foreach ($allUpzList as $uRow) {
+    $upzMapById[(int)$uRow['id']] = $uRow['nama_upz'];
+}
+$defaultBuKategoriId = null;
+$qKatBu = $conn->query("SELECT id FROM kategori_upz WHERE LOWER(nama_kategori) LIKE '%badan usaha%' OR LOWER(nama_kategori) LIKE '%perusahaan%' OR LOWER(nama_kategori) LIKE '%swasta%' LIMIT 1");
+if ($qKatBu && $rKat = $qKatBu->fetch_assoc()) {
+    $defaultBuKategoriId = (int)$rKat['id'];
 }
 $jenisList = get_jenis_pembayaran_list();
 $metodeList = get_metode_pembayaran_list();
@@ -53,16 +65,126 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Permintaan tidak valid.';
     } elseif ($formAction === 'submit_permohonan') {
         $activeTab = 'ajukan';
-        $namaBadanUsaha = trim($_POST['nama_badan_usaha'] ?? '');
         $alamatBadanUsaha = trim($_POST['alamat_badan_usaha'] ?? '');
         $namaPenyetor = trim($_POST['nama_penyetor'] ?? '');
         $noHp = trim($_POST['no_hp_pemohon'] ?? '');
         $dinasInput = trim($_POST['dinas_instansi'] ?? '');
-        $paketPekerjaan = trim($_POST['paket_pekerjaan'] ?? '');
-        $nilaiKontrakRaw = str_replace(['.', ',', 'Rp', ' '], ['', '.', '', ''], trim($_POST['nilai_kontrak'] ?? '0'));
-        // Normalisasi format ribuan Indonesia (misal 150.000.000 -> 150000000)
-        $nilaiKontrakClean = preg_replace('/[^0-9]/', '', trim($_POST['nilai_kontrak'] ?? '0'));
-        $nilaiKontrak = (float)$nilaiKontrakClean;
+
+        // Baca multiple item pengada, paket pekerjaan & nilai kontrak
+        $buIdArr = $_POST['id_upz_badan_usaha_items'] ?? null;
+        $buBaruFlagArr = $_POST['is_bu_baru_flags'] ?? [];
+        $buBaruNamaArr = $_POST['nama_badan_usaha_baru_items'] ?? [];
+        $paketArr = $_POST['paket_pekerjaan_items'] ?? null;
+        $kontrakArr = $_POST['nilai_kontrak_items'] ?? null;
+        $itemsToSave = [];
+        $nilaiKontrak = 0.0;
+        $estimasiKeuntungan = 0.0;
+        $nilaiZis = 0.0;
+
+        if (is_array($paketArr)) {
+            $rowCount = count($paketArr);
+            for ($idx = 0; $idx < $rowCount; $idx++) {
+                $isBuBaru = (($buBaruFlagArr[$idx] ?? '0') === '1');
+                $buBaruNama = trim((string)($buBaruNamaArr[$idx] ?? ''));
+                $buSelectedId = is_array($buIdArr) ? (int)($buIdArr[$idx] ?? 0) : 0;
+
+                $itemBuId = null;
+                $buItem = '';
+                if ($isBuBaru) {
+                    $buItem = $buBaruNama;
+                    if ($buItem !== '') {
+                        // Cek apakah sudah ada di master UPZ agar tidak duplikat
+                        $chkU = $conn->prepare("SELECT id, nama_upz FROM upz WHERE LOWER(nama_upz) = LOWER(?) LIMIT 1");
+                        $chkU->bind_param('s', $buItem);
+                        $chkU->execute();
+                        $existingU = $chkU->get_result()->fetch_assoc();
+                        $chkU->close();
+                        if ($existingU) {
+                            $itemBuId = (int)$existingU['id'];
+                            $buItem = $existingU['nama_upz'];
+                        } else {
+                            $insU = $conn->prepare("INSERT INTO upz (nama_upz, id_kategori_upz) VALUES (?, ?)");
+                            if ($insU) {
+                                $insU->bind_param('si', $buItem, $defaultBuKategoriId);
+                                if ($insU->execute()) {
+                                    $itemBuId = $conn->insert_id;
+                                }
+                                $insU->close();
+                            }
+                        }
+                    }
+                } elseif ($buSelectedId > 0 && isset($upzMapById[$buSelectedId])) {
+                    $itemBuId = $buSelectedId;
+                    $buItem = $upzMapById[$buSelectedId];
+                }
+
+                $uraianItem = trim((string)($paketArr[$idx] ?? ''));
+                $kClean = preg_replace('/[^0-9]/', '', (string)($kontrakArr[$idx] ?? '0'));
+                $kVal = (float)$kClean;
+                if ($buItem === '' && $uraianItem === '' && $kVal <= 0) {
+                    continue;
+                }
+                if ($buItem === '') {
+                    $errors[] = 'Nama Badan Usaha / Pengada pada baris #' . ($idx + 1) . ' wajib dipilih atau diisi.';
+                }
+                if ($uraianItem === '') {
+                    $errors[] = 'Uraian Paket Pekerjaan pada baris #' . ($idx + 1) . ' wajib diisi.';
+                }
+                if ($kVal <= 0) {
+                    $errors[] = 'Nilai Kontrak pada baris #' . ($idx + 1) . ' harus lebih besar dari Rp 0.';
+                }
+                $uVal = round($kVal * ($skzProfitPercent / 100), 2);
+                $zVal = round($uVal * ($skzZisPercent / 100), 2);
+                $itemsToSave[] = [
+                    'id_upz_badan_usaha' => $itemBuId,
+                    'nama_badan_usaha' => $buItem,
+                    'uraian_pekerjaan' => $uraianItem,
+                    'nilai_kontrak' => $kVal,
+                    'estimasi_keuntungan' => $uVal,
+                    'nilai_zis' => $zVal
+                ];
+                $nilaiKontrak += $kVal;
+                $estimasiKeuntungan += $uVal;
+                $nilaiZis += $zVal;
+            }
+        } else {
+            $buSingle = trim($_POST['nama_badan_usaha'] ?? '');
+            $uraianSingle = trim($_POST['paket_pekerjaan'] ?? '');
+            $kClean = preg_replace('/[^0-9]/', '', trim($_POST['nilai_kontrak'] ?? '0'));
+            $kVal = (float)$kClean;
+            $uVal = round($kVal * ($skzProfitPercent / 100), 2);
+            $zVal = round($uVal * ($skzZisPercent / 100), 2);
+            if ($buSingle !== '' || $uraianSingle !== '') {
+                $itemsToSave[] = [
+                    'id_upz_badan_usaha' => null,
+                    'nama_badan_usaha' => $buSingle,
+                    'uraian_pekerjaan' => $uraianSingle,
+                    'nilai_kontrak' => $kVal,
+                    'estimasi_keuntungan' => $uVal,
+                    'nilai_zis' => $zVal
+                ];
+                $nilaiKontrak = $kVal;
+                $estimasiKeuntungan = $uVal;
+                $nilaiZis = $zVal;
+            }
+        }
+
+        if (empty($itemsToSave)) {
+            $errors[] = 'Minimal harus mengisi 1 data Badan Usaha, Paket Pekerjaan, dan Nilai Kontrak.';
+        }
+
+        $namaBadanUsaha = '';
+        $paketPekerjaan = '';
+        if (count($itemsToSave) === 1) {
+            $namaBadanUsaha = $itemsToSave[0]['nama_badan_usaha'];
+            $paketPekerjaan = $itemsToSave[0]['uraian_pekerjaan'];
+        } elseif (count($itemsToSave) > 1) {
+            $uniqueCompanies = array_values(array_unique(array_filter(array_column($itemsToSave, 'nama_badan_usaha'))));
+            $namaBadanUsaha = (count($uniqueCompanies) === 1)
+                ? $uniqueCompanies[0]
+                : (count($uniqueCompanies) . ' Rekanan (' . ($uniqueCompanies[0] ?? '-') . ', dll)');
+            $paketPekerjaan = '(' . count($itemsToSave) . ' Paket) ' . implode('; ', array_column($itemsToSave, 'uraian_pekerjaan'));
+        }
 
         $idObjekZis = (int)($_POST['id_objek_zis'] ?? 0) ?: null;
         $objekZis = 'ZAKAT';
@@ -90,12 +212,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $keterangan = trim($_POST['keterangan'] ?? '');
 
         // Validasi wajib
-        if ($namaBadanUsaha === '') $errors[] = 'Nama Badan Usaha / CV / PT wajib diisi.';
         if ($namaPenyetor === '') $errors[] = 'Nama Penyetor / Penanggung Jawab wajib diisi.';
         if ($noHp === '') $errors[] = 'Nomor WhatsApp / HP aktif wajib diisi.';
         if ($dinasInput === '') $errors[] = 'Dinas / Instansi Pemberi Kerja wajib diisi.';
-        if ($paketPekerjaan === '') $errors[] = 'Nama Paket Pekerjaan wajib diisi.';
-        if ($nilaiKontrak <= 0) $errors[] = 'Nilai Kontrak harus lebih besar dari Rp 0.';
 
         // Cek apakah Dinas cocok dengan master UPZ
         $idUpzDinas = null;
@@ -210,7 +329,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
 
             if ($stmt->execute()) {
+                $newSkzId = $conn->insert_id;
                 $stmt->close();
+                save_skz_items($conn, $newSkzId, $itemsToSave);
                 header('Location: skz_online_baznas.php?success_reg=' . urlencode($kodeReg));
                 exit;
             } else {
@@ -493,28 +614,52 @@ if (substr($waDigits, 0, 1) === '0') {
                     </div>
                 </div>
 
-                <table class="table table-bordered table-sm mb-4">
+                <?php $submittedItems = get_skz_items($conn, $submittedData); ?>
+                <table class="table table-bordered table-sm mb-3">
                     <tr>
-                        <th width="35%">Nama Badan Usaha</th>
-                        <td><?= clean($submittedData['nama_badan_usaha']) ?></td>
-                    </tr>
-                    <tr>
-                        <th>Dinas / Instansi</th>
+                        <th width="35%">Dinas / Instansi</th>
                         <td><?= clean($submittedData['dinas_instansi']) ?></td>
                     </tr>
                     <tr>
-                        <th>Paket Pekerjaan</th>
-                        <td><?= clean($submittedData['paket_pekerjaan']) ?></td>
+                        <th>Jumlah Pengada / Paket</th>
+                        <td><strong><?= count($submittedItems) ?> Baris</strong> (<?= clean($submittedData['nama_badan_usaha']) ?>)</td>
                     </tr>
                     <tr>
-                        <th>Nilai Kontrak</th>
+                        <th>Total Nilai Kontrak</th>
                         <td>Rp <?= number_format((float)$submittedData['nilai_kontrak'], 0, ',', '.') ?></td>
                     </tr>
                     <tr>
-                        <th>Estimasi ZIS (2,5% x <?= rtrim(rtrim(number_format((float)$submittedData['persentase_keuntungan'], 2, ',', '.'), '0'), ',') ?>%)</th>
+                        <th>Total Estimasi ZIS (2,5% x <?= rtrim(rtrim(number_format((float)$submittedData['persentase_keuntungan'], 2, ',', '.'), '0'), ',') ?>%)</th>
                         <td><strong class="text-success">Rp <?= number_format((float)$submittedData['nilai_zis'], 0, ',', '.') ?></strong> (<?= clean($submittedData['via_pembayaran']) ?>)</td>
                     </tr>
                 </table>
+
+                <?php if (count($submittedItems) > 0): ?>
+                    <div class="table-responsive mb-4">
+                        <table class="table table-bordered table-sm mb-0" style="font-size: 0.85rem;">
+                            <thead class="bg-light">
+                                <tr>
+                                    <th width="5%" class="text-center">No</th>
+                                    <th width="28%">Nama Badan Usaha</th>
+                                    <th>Paket Pekerjaan</th>
+                                    <th width="18%" class="text-right">Kontrak</th>
+                                    <th width="16%" class="text-right">ZIS</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($submittedItems as $sIdx => $sIt): ?>
+                                    <tr>
+                                        <td class="text-center"><?= $sIdx + 1 ?></td>
+                                        <td><strong><?= clean($sIt['nama_badan_usaha'] ?: $submittedData['nama_badan_usaha']) ?></strong></td>
+                                        <td><?= clean($sIt['uraian_pekerjaan']) ?></td>
+                                        <td class="text-right">Rp <?= number_format((float)$sIt['nilai_kontrak'], 0, ',', '.') ?></td>
+                                        <td class="text-right text-success font-weight-bold">Rp <?= number_format((float)$sIt['nilai_zis'], 0, ',', '.') ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
 
                 <div class="d-flex justify-content-center flex-wrap" style="gap: 10px;">
                     <a href="skz_online_baznas.php?tab=cek&reg=<?= urlencode($submittedData['kode_registrasi']) ?>" class="btn btn-success">
@@ -548,11 +693,18 @@ if (substr($waDigits, 0, 1) === '0') {
                 <div class="card-body">
                     <div class="row">
                         <div class="col-md-6 form-group">
-                            <label class="font-weight-bold">Nama Badan Usaha (CV / PT / Perorangan) <span class="text-danger">*</span></label>
-                            <input type="text" name="nama_badan_usaha" class="form-control" required value="<?= clean($_POST['nama_badan_usaha'] ?? '') ?>" placeholder="Contoh: CV. Sumbawa Mandiri">
+                            <label class="font-weight-bold">Dinas / Instansi Pemberi Kerja <span class="text-danger">*</span></label>
+                            <select name="dinas_instansi" id="selectDinasPublik" class="form-control select2-dinas" required style="width: 100%;">
+                                <option value="">-- Pilih atau Ketik Nama Dinas / Instansi --</option>
+                                <?php foreach ($dinasList as $d): ?>
+                                    <option value="<?= (int)$d['id'] ?>" <?= (($_POST['dinas_instansi'] ?? '') == $d['id']) ? 'selected' : '' ?>>
+                                        <?= clean($d['nama_upz']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
                         <div class="col-md-6 form-group">
-                            <label class="font-weight-bold">Alamat Badan Usaha</label>
+                            <label class="font-weight-bold">Alamat Dinas / Instansi</label>
                             <input type="text" name="alamat_badan_usaha" class="form-control" value="<?= clean($_POST['alamat_badan_usaha'] ?? '') ?>" placeholder="Contoh: Jl. Garuda No. 12 Sumbawa">
                         </div>
                     </div>
@@ -569,42 +721,84 @@ if (substr($waDigits, 0, 1) === '0') {
                         </div>
                     </div>
 
-                    <div class="row">
-                        <div class="col-md-6 form-group">
-                            <label class="font-weight-bold">Dinas / Instansi Pemberi Kerja <span class="text-danger">*</span></label>
-                            <select name="dinas_instansi" id="selectDinasPublik" class="form-control select2-dinas" required style="width: 100%;">
-                                <option value="">-- Pilih atau Ketik Nama Dinas / Instansi --</option>
-                                <?php foreach ($dinasList as $d): ?>
-                                    <option value="<?= (int)$d['id'] ?>" <?= (($_POST['dinas_instansi'] ?? '') == $d['id']) ? 'selected' : '' ?>>
-                                        <?= clean($d['nama_upz']) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-6 form-group">
-                            <label class="font-weight-bold">Nilai Kontrak (Rp) <span class="text-danger">*</span></label>
-                            <input type="text" name="nilai_kontrak" id="inputNilaiKontrak" class="form-control" required value="<?= clean($_POST['nilai_kontrak'] ?? '') ?>" placeholder="Contoh: 150.000.000">
-                        </div>
+                    <hr class="my-2" style="border-top: 1px dashed #ced4da;">
+
+                    <div class="d-flex justify-content-between align-items-center flex-wrap mb-2" style="gap: 6px;">
+                        <label class="font-weight-bold mb-0">Daftar Pengada (Badan Usaha), Paket Pekerjaan &amp; Nilai Kontrak <span class="text-danger">*</span></label>
+                        <button type="button" class="btn btn-outline-primary btn-xs" id="btnPublikTambahPaket">
+                            <i class="fas fa-plus-circle mr-1"></i>Tambah Rekanan &amp; Paket
+                        </button>
                     </div>
 
-                    <div class="form-group">
-                        <label class="font-weight-bold">Nama Paket Pekerjaan <span class="text-danger">*</span></label>
-                        <textarea name="paket_pekerjaan" class="form-control" rows="2" required placeholder="Contoh: Pengadaan Alat Tulis Kantor Dinas Pendidikan Tahun 2026"><?= clean($_POST['paket_pekerjaan'] ?? '') ?></textarea>
+                    <?php
+                    $postBuIdArr = $_POST['id_upz_badan_usaha_items'] ?? [''];
+                    $postBuFlagArr = $_POST['is_bu_baru_flags'] ?? ['0'];
+                    $postBuBaruArr = $_POST['nama_badan_usaha_baru_items'] ?? [''];
+                    $postPaketArr = $_POST['paket_pekerjaan_items'] ?? [''];
+                    $postKontrakArr = $_POST['nilai_kontrak_items'] ?? [''];
+                    $initRowsCount = max(1, count($postPaketArr));
+                    ?>
+                    <div id="publikPaketContainer">
+                        <?php for ($rIdx = 0; $rIdx < $initRowsCount; $rIdx++):
+                            $isRowBaru = (($postBuFlagArr[$rIdx] ?? '0') === '1');
+                            $selBuId = (int)($postBuIdArr[$rIdx] ?? 0);
+                        ?>
+                            <div class="publik-item-row p-2 mb-2 rounded" style="border: 1px solid #d1d5db;">
+                                <div class="row align-items-start">
+                                    <div class="col-md-4 mb-2 mb-md-0">
+                                        <div class="d-flex align-items-center mb-1">
+                                            <span class="badge badge-secondary mr-2 publik-num-badge">#<?= $rIdx + 1 ?></span>
+                                            <small class="font-weight-bold text-muted">Nama Badan Usaha / CV / PT</small>
+                                        </div>
+                                        <div class="publik-bu-select-wrap" style="<?= $isRowBaru ? 'display:none;' : '' ?>">
+                                            <select name="id_upz_badan_usaha_items[]" class="form-control form-control-sm select2-publik-rekanan" style="width: 100%;" <?= $isRowBaru ? '' : 'required' ?>>
+                                                <option value="">-- Pilih Badan Usaha dari Database --</option>
+                                                <?php foreach ($allUpzList as $u): ?>
+                                                    <option value="<?= (int)$u['id'] ?>" <?= ($selBuId === (int)$u['id']) ? 'selected' : '' ?>>
+                                                        <?= clean($u['nama_upz']) ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        </div>
+                                        <input type="hidden" name="is_bu_baru_flags[]" class="hid-publik-bu-baru" value="<?= $isRowBaru ? '1' : '0' ?>">
+                                        <input type="text" name="nama_badan_usaha_baru_items[]" class="form-control form-control-sm inp-publik-bu-baru" style="<?= $isRowBaru ? '' : 'display:none;' ?>" <?= $isRowBaru ? 'required' : '' ?> value="<?= clean($postBuBaruArr[$rIdx] ?? '') ?>" placeholder="Ketik nama CV / PT baru...">
+                                        <label class="mb-0 mt-1 d-inline-flex align-items-center small text-muted" style="cursor: pointer; user-select: none;">
+                                            <input type="checkbox" class="chk-publik-bu-baru mr-1" <?= $isRowBaru ? 'checked' : '' ?>> Belum terdaftar? Tambah baru
+                                        </label>
+                                    </div>
+                                    <div class="col-md-5 mb-2 mb-md-0">
+                                        <div class="mb-1"><small class="font-weight-bold text-muted">Uraian Paket Pekerjaan</small></div>
+                                        <textarea name="paket_pekerjaan_items[]" class="form-control form-control-sm" rows="2" required placeholder="Contoh: Pengadaan ATK Dinas Pendidikan 2026"><?= clean($postPaketArr[$rIdx] ?? '') ?></textarea>
+                                    </div>
+                                    <div class="col-md-3">
+                                        <div class="d-flex justify-content-between align-items-center mb-1">
+                                            <small class="font-weight-bold text-muted">Nilai Kontrak (Rp)</small>
+                                            <?php if ($rIdx > 0): ?>
+                                                <button type="button" class="btn btn-outline-danger btn-xs btn-publik-remove" title="Hapus baris"><i class="fas fa-times"></i></button>
+                                            <?php endif; ?>
+                                        </div>
+                                        <input type="text" name="nilai_kontrak_items[]" class="form-control form-control-sm text-right font-weight-bold publik-kontrak-input" required value="<?= clean($postKontrakArr[$rIdx] ?? '') ?>" placeholder="150.000.000">
+                                        <small class="text-muted d-block mt-1 publik-item-preview" style="font-size: 0.74rem;"></small>
+                                    </div>
+                                </div>
+                            </div>
+                        <?php endfor; ?>
                     </div>
 
                     <!-- Kalkulator Otomatis -->
-                    <div class="calc-box mb-3">
+                    <div class="calc-box mb-3 mt-2">
                         <div class="row text-center text-md-left align-items-center">
+                            <div class="col-md-4 mb-2 mb-md-0">
+                                <div class="small text-muted">Total Nilai Kontrak</div>
+                                <div class="font-weight-bold" id="txtTotalKontrak">Rp 0</div>
+                            </div>
                             <div class="col-md-4 mb-2 mb-md-0">
                                 <div class="small text-muted">Estimasi Keuntungan (<?= rtrim(rtrim(number_format($skzProfitPercent, 2, ',', '.'), '0'), ',') ?>%)</div>
                                 <div class="font-weight-bold" id="txtEstimasiUntung">Rp 0</div>
                             </div>
-                            <div class="col-md-4 mb-2 mb-md-0">
-                                <div class="small text-muted">Kewajiban ZIS (2,5% dari Keuntungan)</div>
+                            <div class="col-md-4">
+                                <div class="small text-muted">Total Kewajiban ZIS (2,5%)</div>
                                 <div class="font-weight-bold text-success" style="font-size: 1.2rem;" id="txtNilaiZis">Rp 0</div>
-                            </div>
-                            <div class="col-md-4 small text-muted">
-                                <i class="fas fa-info-circle text-success mr-1"></i>Nominal dihitung otomatis sesuai ketentuan BAZNAS Kab. Sumbawa.
                             </div>
                         </div>
                     </div>
@@ -638,6 +832,31 @@ if (substr($waDigits, 0, 1) === '0') {
                                     <option value="0" data-nama="TUNAI">TUNAI (KASIR BAZNAS)</option>
                                 <?php endif; ?>
                             </select>
+                        </div>
+                    </div>
+
+                    <!-- Info Rekening BAZNAS & QRIS (Muncul otomatis jika metode Transfer / Non-Tunai) -->
+                    <div id="boxInfoTransferBaznas" class="p-3 mb-3 rounded" style="border: 1.5px solid #0d9f4f; background: rgba(13, 159, 79, 0.05); display: none;">
+                        <h6 class="font-weight-bold text-success mb-2"><i class="fas fa-university mr-1"></i>Informasi Rekening &amp; QRIS Pembayaran BAZNAS Kabupaten Sumbawa</h6>
+                        <div class="row align-items-center">
+                            <div class="<?= !empty($skzQrisUrl) ? 'col-md-8' : 'col-md-12' ?> mb-2 mb-md-0">
+                                <?php if (trim($skzRekeningTransfer) !== ''): ?>
+                                    <div class="p-2 rounded bg-white border" style="white-space: pre-line; font-size: 0.9rem; color: #111827;"><?= clean($skzRekeningTransfer) ?></div>
+                                <?php else: ?>
+                                    <div class="text-muted small">Silakan hubungi staf BAZNAS Kabupaten Sumbawa untuk nomor rekening tujuan transfer.</div>
+                                <?php endif; ?>
+                                <small class="text-muted d-block mt-1"><i class="fas fa-info-circle mr-1 text-success"></i>Silakan transfer sesuai <strong>Total Kewajiban ZIS</strong> di atas, lalu unggah bukti transfer di bawah ini.</small>
+                            </div>
+                            <?php if (!empty($skzQrisUrl)): ?>
+                                <div class="col-md-4 text-center">
+                                    <div class="p-2 bg-white border rounded d-inline-block">
+                                        <img src="<?= clean($skzQrisUrl) ?>" alt="QRIS BAZNAS Kabupaten Sumbawa" style="max-width: 150px; max-height: 150px; object-fit: contain; display: block; margin: 0 auto;">
+                                        <a href="<?= clean($skzQrisUrl) ?>" target="_blank" class="btn btn-outline-success btn-xs mt-2">
+                                            <i class="fas fa-search-plus mr-1"></i>Perbesar QRIS
+                                        </a>
+                                    </div>
+                                </div>
+                            <?php endif; ?>
                         </div>
                     </div>
 
@@ -959,19 +1178,121 @@ $(function() {
         return 'Rp ' + Math.round(num).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     }
 
-    function recalcZis() {
-        var raw = ($('#inputNilaiKontrak').val() || '').replace(/[^0-9]/g, '');
-        var val = parseFloat(raw) || 0;
-        if (raw !== '') {
-            $('#inputNilaiKontrak').val(raw.replace(/\B(?=(\d{3})+(?!\d))/g, '.'));
-        }
-        var untung = val * (profitPercent / 100);
-        var zis = untung * (zisPercent / 100);
-        $('#txtEstimasiUntung').text(formatRupiah(untung));
-        $('#txtNilaiZis').text(formatRupiah(zis));
+    function reindexPublikRows() {
+        $('#publikPaketContainer .publik-item-row').each(function(i) {
+            $(this).find('.publik-num-badge').text('#' + (i + 1));
+        });
     }
 
-    $('#inputNilaiKontrak').on('input keyup change', recalcZis);
+    function recalcZis() {
+        var totalKontrak = 0;
+        var totalUntung = 0;
+        var totalZis = 0;
+
+        $('#publikPaketContainer .publik-item-row').each(function() {
+            var $inp = $(this).find('.publik-kontrak-input');
+            var raw = ($inp.val() || '').replace(/[^0-9]/g, '');
+            var val = parseFloat(raw) || 0;
+            if (raw !== '') {
+                $inp.val(raw.replace(/\B(?=(\d{3})+(?!\d))/g, '.'));
+            }
+            var untung = val * (profitPercent / 100);
+            var zis = untung * (zisPercent / 100);
+            totalKontrak += val;
+            totalUntung += untung;
+            totalZis += zis;
+            $(this).find('.publik-item-preview').text('Laba: ' + formatRupiah(untung) + ' | ZIS: ' + formatRupiah(zis));
+        });
+
+        $('#txtTotalKontrak').text(formatRupiah(totalKontrak));
+        $('#txtEstimasiUntung').text(formatRupiah(totalUntung));
+        $('#txtNilaiZis').text(formatRupiah(totalZis));
+    }
+
+    var publikUpzOptionsHtml = <?= json_encode(implode('', array_map(function($u) {
+        return '<option value="' . (int)$u['id'] . '">' . htmlspecialchars((string)$u['nama_upz'], ENT_QUOTES, 'UTF-8') . '</option>';
+    }, $allUpzList))) ?>;
+
+    function initPublikRekananSelect2($el) {
+        if ($.fn.select2) {
+            $el.select2({
+                theme: 'bootstrap4',
+                placeholder: '-- Pilih Badan Usaha dari Database --',
+                width: '100%'
+            });
+        }
+    }
+
+    initPublikRekananSelect2($('.select2-publik-rekanan'));
+
+    $(document).on('change', '.chk-publik-bu-baru', function() {
+        var $row = $(this).closest('.publik-item-row');
+        var isNew = $(this).is(':checked');
+        $row.find('.hid-publik-bu-baru').val(isNew ? '1' : '0');
+        var $selWrap = $row.find('.publik-bu-select-wrap');
+        var $sel = $row.find('.select2-publik-rekanan');
+        var $inpBaru = $row.find('.inp-publik-bu-baru');
+
+        if (isNew) {
+            $selWrap.hide();
+            $sel.prop('required', false);
+            $inpBaru.show().prop('required', true).focus();
+        } else {
+            $inpBaru.hide().prop('required', false);
+            $selWrap.show();
+            $sel.prop('required', true);
+        }
+    });
+
+    $('#btnPublikTambahPaket').on('click', function() {
+        var no = $('#publikPaketContainer .publik-item-row').length + 1;
+        var rowHtml = '<div class="publik-item-row p-2 mb-2 rounded" style="border: 1px solid #d1d5db;">'
+            + '<div class="row align-items-start">'
+            + '<div class="col-md-4 mb-2 mb-md-0">'
+            + '<div class="d-flex align-items-center mb-1">'
+            + '<span class="badge badge-secondary mr-2 publik-num-badge">#' + no + '</span>'
+            + '<small class="font-weight-bold text-muted">Nama Badan Usaha / CV / PT</small>'
+            + '</div>'
+            + '<div class="publik-bu-select-wrap">'
+            + '<select name="id_upz_badan_usaha_items[]" class="form-control form-control-sm select2-publik-rekanan" style="width: 100%;" required>'
+            + '<option value="">-- Pilih Badan Usaha dari Database --</option>'
+            + publikUpzOptionsHtml
+            + '</select>'
+            + '</div>'
+            + '<input type="hidden" name="is_bu_baru_flags[]" class="hid-publik-bu-baru" value="0">'
+            + '<input type="text" name="nama_badan_usaha_baru_items[]" class="form-control form-control-sm inp-publik-bu-baru" style="display:none;" placeholder="Ketik nama CV / PT baru...">'
+            + '<label class="mb-0 mt-1 d-inline-flex align-items-center small text-muted" style="cursor: pointer; user-select: none;">'
+            + '<input type="checkbox" class="chk-publik-bu-baru mr-1"> Belum terdaftar? Tambah baru'
+            + '</label>'
+            + '</div>'
+            + '<div class="col-md-5 mb-2 mb-md-0">'
+            + '<div class="mb-1"><small class="font-weight-bold text-muted">Uraian Paket Pekerjaan</small></div>'
+            + '<textarea name="paket_pekerjaan_items[]" class="form-control form-control-sm" rows="2" required placeholder="Paket pekerjaan ke-' + no + '"></textarea>'
+            + '</div>'
+            + '<div class="col-md-3">'
+            + '<div class="d-flex justify-content-between align-items-center mb-1">'
+            + '<small class="font-weight-bold text-muted">Nilai Kontrak (Rp)</small>'
+            + '<button type="button" class="btn btn-outline-danger btn-xs btn-publik-remove" title="Hapus baris"><i class="fas fa-times"></i></button>'
+            + '</div>'
+            + '<input type="text" name="nilai_kontrak_items[]" class="form-control form-control-sm text-right font-weight-bold publik-kontrak-input" required placeholder="150.000.000">'
+            + '<small class="text-muted d-block mt-1 publik-item-preview" style="font-size: 0.74rem;"></small>'
+            + '</div>'
+            + '</div></div>';
+        var $newRow = $(rowHtml);
+        $('#publikPaketContainer').append($newRow);
+        initPublikRekananSelect2($newRow.find('.select2-publik-rekanan'));
+        reindexPublikRows();
+        recalcZis();
+    });
+
+    $(document).on('click', '.btn-publik-remove', function() {
+        if ($('#publikPaketContainer .publik-item-row').length <= 1) return;
+        $(this).closest('.publik-item-row').remove();
+        reindexPublikRows();
+        recalcZis();
+    });
+
+    $(document).on('input keyup change', '.publik-kontrak-input', recalcZis);
     recalcZis();
 
     function updateUploadRequirement() {
@@ -981,10 +1302,12 @@ $(function() {
         if (isTunai) {
             $('#inputLampiranDokumen').prop('required', false);
             $('#badgeWajibUpload').hide();
+            $('#boxInfoTransferBaznas').slideUp(150);
             $('#helpUploadDokumen').html('Untuk pembayaran <strong>Tunai ke Kasir BAZNAS</strong>, unggah dokumen bersifat <strong>opsional</strong> (berkas fisik dapat dibawa saat ke kasir).');
         } else {
             $('#inputLampiranDokumen').prop('required', true);
             $('#badgeWajibUpload').show();
+            $('#boxInfoTransferBaznas').slideDown(150);
             $('#helpUploadDokumen').html('Untuk pembayaran <strong>Transfer / Non-Tunai</strong>, <strong>WAJIB</strong> melampirkan Bukti Transfer atau dokumen pendukung (PDF/JPG/PNG, Maks. 5 MB).');
         }
     }
